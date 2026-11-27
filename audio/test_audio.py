@@ -1,0 +1,207 @@
+import hashlib
+import io
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest.mock import patch
+import wave
+
+spec = importlib.util.spec_from_file_location('u1_audio', Path(__file__).with_name('u1-audio.py'))
+audio = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(audio)
+
+
+class AudioTest(unittest.TestCase):
+    def test_catalog_favorite_roundtrip_and_selected_stream(self):
+        station = {'id': '1c3e8be2-5b14-4933-bad3-87cbc227cba4',
+                   'name': 'Example FM', 'url': 'https://radio.example/stream.mp3', 'codec': 'mp3'}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(audio, 'catalog_page', return_value=([station], True)) as lookup:
+            root = Path(directory)
+            service = audio.Audio(root)
+            request = {'mode': 'search', 'query': 'Example', 'offset': 16}
+            with service.lock:
+                ticket = service.catalog_command(request)
+                self.assertEqual(ticket['status'], 'loading')
+            for _ in range(100):
+                with service.lock:
+                    result = service.catalog_public()
+                if result['status'] == 'ok':
+                    break
+                time.sleep(0.01)
+            self.assertEqual(result['ticket'], ticket['ticket'])
+            self.assertEqual(result['items'], [{'id': station['id'], 'name': station['name']}])
+            self.assertTrue(result['more'])
+            lookup.assert_called_once_with('search', 'Example', 16)
+            service.command({'action': 'favorite', 'station': station['id'], 'enabled': True})
+            service.command({'action': 'favorite', 'station': 'fip', 'enabled': True})
+            restored = audio.Audio(root)
+            favorites = restored.catalog_command({'mode': 'favorites', 'query': '', 'offset': 0})
+            self.assertEqual({row['id'] for row in favorites['items']}, {station['id'], 'fip'})
+            with patch.object(restored, 'play', return_value=True) as player, \
+                 patch.object(audio, 'usb_pcm', return_value='plughw:3,0'):
+                restored.command({'action': 'radio', 'station': station['id'], 'enabled': True})
+                player.assert_called_once_with('radio', station['url'], 35, 'mp3', relay=True)
+                self.assertEqual(restored.snapshot()['active_station'], station['id'])
+                restored.command({'action': 'radio', 'station': station['id'], 'enabled': False})
+                self.assertFalse(restored.snapshot()['radio'])
+            with self.assertRaises(ValueError):
+                restored.command({'action': 'radio', 'station': 'http://127.0.0.1', 'enabled': True})
+
+    def test_stream_relay_rechecks_redirect_and_blocks_private_address(self):
+        from unittest.mock import MagicMock
+
+        first, second = MagicMock(), MagicMock()
+        response = first.getresponse.return_value.__enter__.return_value
+        response.status = 302
+        response.getheader.return_value = 'http://127.0.0.1/stream'
+        second.request.side_effect = lambda *_args, **_kwargs: second._create_connection(('127.0.0.1', 80), 0.5)
+        with patch.object(audio.http.client, 'HTTPSConnection', return_value=first), \
+             patch.object(audio.http.client, 'HTTPConnection', return_value=second), \
+             patch.object(audio.socket, 'socket') as connect:
+            pipe = io.BytesIO()
+            audio.relay_stream('https://example.com/stream', pipe, threading.Event())
+            connect.assert_not_called()
+            self.assertTrue(pipe.closed)
+            second.close.assert_called_once()
+
+    def test_preview_without_usb_reports_no_speaker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = audio.Audio(Path(directory))
+            with patch.object(audio, 'usb_pcm', return_value=None), \
+                 patch.object(audio.subprocess, 'Popen') as spawn:
+                service.command({'action': 'preview', 'event': 'start'})
+                state = service.snapshot()
+                self.assertFalse(state['speaker'])
+                self.assertEqual(state['notice'], 'no_speaker')
+                self.assertEqual(state['preview_event'], '')
+                service.command({'action': 'radio', 'station': '357', 'enabled': True})
+                self.assertFalse(service.snapshot()['radio'])
+                spawn.assert_not_called()
+
+    def test_print_event_transitions(self):
+        state = lambda name: (name, 'ready')
+        self.assertIsNone(audio.print_event(None, state('printing')))
+        self.assertEqual(audio.print_event(state('standby'), state('printing')), 'start')
+        self.assertEqual(audio.print_event(state('printing'), state('paused')), 'pause')
+        self.assertIsNone(audio.print_event(state('paused'), state('printing')))
+        self.assertEqual(audio.print_event(state('printing'), state('complete')), 'complete')
+        self.assertEqual(audio.print_event(state('printing'), state('error')), 'error')
+        self.assertIsNone(audio.print_event(state('printing'), state('cancelled')))
+        self.assertEqual(audio.print_event(state('printing'), ('printing', 'shutdown')), 'error')
+        self.assertIsNone(audio.print_event(('printing', 'shutdown'), ('error', 'shutdown')))
+
+    def test_usb_output_and_wav(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ('card0/pcm0p', 'card3/pcm0c', 'card9/pcm2p'):
+                (root / name).mkdir(parents=True)
+            (root / 'card3/usbid').touch()
+            self.assertIsNone(audio.usb_pcm(root))
+            (root / 'card9/usbid').touch()
+            self.assertEqual(audio.usb_pcm(root), 'plughw:9,2')
+            audio.write_melodies(root)
+            for name, notes in audio.MELODIES.items():
+                with wave.open(str(root / f'{name}.wav')) as wav:
+                    self.assertEqual(wav.getframerate(), 48000)
+                    self.assertEqual(wav.getnframes(), len(notes) * 8160)
+
+    def test_preview_toggles_current_chime_and_clears_on_exit(self):
+        class Player:
+            def __init__(self):
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = audio.Audio(Path(directory))
+            request = {'action': 'preview', 'event': 'start'}
+            with patch.object(audio, 'usb_pcm', return_value='plughw:3,0'), \
+                 patch.object(audio.subprocess, 'Popen', side_effect=lambda *args, **kwargs: Player()) as spawn:
+                service.command(request)
+                self.assertEqual(service.snapshot()['preview_event'], 'start')
+                service.command(request)
+                self.assertEqual(service.snapshot()['preview_event'], '')
+                self.assertEqual(spawn.call_count, 1)
+                service.command(request)
+                service.process.returncode = 0
+                self.assertEqual(service.snapshot()['preview_event'], '')
+                service.tick()
+                self.assertIsNone(service.process)
+
+    def test_radio_leaves_sample_rate_and_channels_to_stream_and_alsa(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = audio.Audio(Path(directory))
+            for demuxer, relay in (('mp3', False), ('aac', True)):
+                with self.subTest(demuxer=demuxer, relay=relay), \
+                     patch.object(audio, 'usb_pcm', return_value='plughw:3,0'), \
+                     patch.object(audio.subprocess, 'Popen') as spawn, \
+                     patch.object(audio.threading, 'Thread'):
+                    self.assertTrue(service.play('radio', 'https://example.com/stream',
+                                                 35, demuxer, relay=relay))
+                    args = spawn.call_args.args[0]
+                    self.assertNotIn('-ac', args)
+                    self.assertNotIn('-ar', args)
+                    self.assertEqual(args[-3:], ['-f', 'alsa', 'plughw:3,0'])
+
+    def test_http_settings_preview_and_radio(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            service = audio.Audio(directory)
+            server = audio.ThreadingHTTPServer(('127.0.0.1', 0), audio.Handler)
+            server.audio = service
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            url = f'http://127.0.0.1:{server.server_port}'
+
+            def command(body, headers=None):
+                request = urllib.request.Request(
+                    url + '/command', json.dumps(body).encode(),
+                    {'Content-Type': 'application/json'} | (headers or {}))
+                with urllib.request.urlopen(request, timeout=4) as response:
+                    return json.load(response)
+
+            try:
+                with urllib.request.urlopen(url + '/state') as response:
+                    self.assertEqual(len(json.load(response)['stations']), len(audio.STATIONS))
+                self.assertEqual(command({'action': 'set', 'key': 'start', 'value': 'alarm'})['start'], 'alarm')
+                self.assertEqual(audio.Audio(directory).settings['start'], 'alarm')
+                with patch.object(service, 'play', return_value=True) as play, \
+                     patch.object(audio, 'usb_pcm', return_value='plughw:3,0'):
+                    command({'action': 'preview', 'event': 'start'})
+                    play.assert_called_with('chime', directory / 'alarm.wav', 55)
+                    active = command({'action': 'radio', 'station': 'kexp', 'enabled': True})
+                    self.assertTrue(active['radio'])
+                    self.assertEqual(active['station'], 'kexp')
+                    self.assertTrue(command({'action': 'radio', 'station': 'fip', 'enabled': False})['radio'])
+                    play.assert_called_with('radio', audio.STATIONS['kexp'][1], 35, 'aac')
+                    self.assertFalse(command({'action': 'radio', 'enabled': False})['radio'])
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    command({'action': 'set', 'key': 'station', 'value': 'http://localhost'})
+                self.assertEqual(error.exception.code, 400)
+                error.exception.close()
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    command({'action': 'radio', 'enabled': True}, {'Origin': 'http://another-host'})
+                self.assertEqual(error.exception.code, 403)
+                error.exception.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+
+if __name__ == '__main__':
+    unittest.main()

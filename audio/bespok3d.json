@@ -1,0 +1,29 @@
+{
+  "name": "u1-audio",
+  "title": "U1 Audio",
+  "version": "0.2.1",
+  "author": "AlphaStudioDE",
+  "publisher": "AlphaStudioDE",
+  "description": "USB Audio Class chimes for print start, completion, pause and errors, with Radio Browser search, countries and favorites.",
+  "tagline": "Print chimes and internet radio over USB Audio.",
+  "category": "system",
+  "channel": "stable",
+  "printer_specific": true,
+  "requires": {
+    "capabilities": ["snapmaker-u1"],
+    "variables": []
+  },
+  "permissions": ["system-bin", "managed-service"],
+  "install": {
+    "data": ["u1-audio"],
+    "place": [{"class": "system-bin", "src": "files/bin/u1-audio"}],
+    "service": [{
+      "name": "u1-audio",
+      "command": "$BESPOK3D/bin/u1-audio",
+      "args": ["--lan", "--data", "$BESPOK3D/var/lib/u1-audio"],
+      "autostart": true,
+      "ports": [8766]
+    }]
+  },
+  "files": []
+}

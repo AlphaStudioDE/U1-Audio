@@ -1,0 +1,13 @@
+# U1 Audio
+
+U1 Audio plays local chimes for print start, successful completion, pause and errors. It also plays Radio 357 and Radio Nowy Świat (Poland), FIP (France), Radio Swiss Jazz (Switzerland), and KEXP (USA). The web panel also searches Radio Browser by station name or country and stores favorites on the printer. Connect a USB Audio Class speaker to the printer. If the speaker is missing, the panel explains why playback cannot start. A second press of Preview stops that melody.
+
+- **Paxx12 or Bespok3D**. Open **http://PRINTER_IP:8766/** in a browser on your local network. Use the printer's numeric IPv4 address. The panel is intended for a trusted local network. The touchscreen controls are included in the Fluid build.
+- **Bespok3D installation**. Open the local `.b3` package in Bespok3D Desktop, select the enrolled U1, and install. This build targets Snapmaker U1 firmware 2.1.2 with the built-in USB audio driver and FFmpeg/ALSA.
+- **USB installation**. Use the local firmware update menu with the Paxx12 Audio image built on the 2.1.2.159 rolling build 8d8af0d. The USB speaker can be connected when the update is finished. The printer starts the audio service automatically.
+
+A chime temporarily interrupts radio playback, which reconnects automatically afterward. Turning the printer off stops the radio. Chime assignments, station and both volume levels are saved. The radio requires an internet connection. Some printer warnings only appear as a paused print and use the pause chime.
+
+Install one audio package per printer. Each package starts a local service on port 8766. Neither a running PC nor a shell session is required during normal use.
+
+Radio playback leaves sample rate and channel count at the stream defaults. ALSA plughw converts the output when the USB device requires it. Print chimes use 48 kHz stereo.

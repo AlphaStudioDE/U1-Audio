@@ -11,3 +11,16 @@ A chime temporarily interrupts radio playback, which reconnects automatically af
 Install one audio package per printer. Each package starts a local service on port 8766. Neither a running PC nor a shell session is required during normal use.
 
 Radio playback leaves sample rate and channel count at the stream defaults. ALSA plughw converts the output when the USB device requires it. Print chimes use 48 kHz stereo.
+
+## USB Audio capture
+
+The service lists USB Audio Class capture inputs as ALSA PCM identifiers in
+the `microphones` field of `GET /state`. This detects capture-only and duplex
+devices after connecting them. The field is empty when no USB capture PCM
+is present. An input can represent a microphone, line input, or loopback.
+
+For local diagnostics, pass `--list-microphones` to the service script.
+`--check-microphone [PCM]` opens a detected input, reads a short mono PCM sample
+in memory, and reports the number of frames read. By default it uses the first
+detected input. The service does not open microphones during normal operation,
+store samples, or expose capture through HTTP.

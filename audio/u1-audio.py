@@ -201,14 +201,62 @@ def print_event(before, after):
     return {'complete': 'complete', 'paused': 'pause'}.get(state)
 
 
-def usb_pcm(root=Path('/proc/asound')):
+def usb_pcm_devices(direction, root=Path('/proc/asound')):
     for card in sorted(root.glob('card[0-9]*')):
-        if not (card / 'usbid').is_file():
+        if not re.fullmatch(r'card[0-9]+', card.name) or not (card / 'usbid').is_file():
             continue
-        for pcm in sorted(card.glob('pcm*p')):
-            if match := re.fullmatch(r'pcm(\d+)p', pcm.name):
-                return f'plughw:{card.name[4:]},{match[1]}'
-    return None
+        for pcm in sorted(card.glob(f'pcm*{direction}')):
+            if match := re.fullmatch(rf'pcm([0-9]+){direction}', pcm.name):
+                yield f'plughw:{card.name[4:]},{match[1]}'
+
+
+def usb_pcm(root=Path('/proc/asound')):
+    return next(usb_pcm_devices('p', root), None)
+
+
+def usb_microphones(root=Path('/proc/asound')):
+    return list(usb_pcm_devices('c', root))
+
+
+def check_microphone(device):
+    """Read a short PCM sample in RAM through ALSA and release the device."""
+    import ctypes as c
+    import errno
+
+    alsa = c.CDLL('libasound.so.2')
+    alsa.snd_pcm_open.argtypes = [c.POINTER(c.c_void_p), c.c_char_p, c.c_int, c.c_int]
+    alsa.snd_pcm_set_params.argtypes = [c.c_void_p, c.c_int, c.c_int, c.c_uint,
+                                       c.c_uint, c.c_int, c.c_uint]
+    alsa.snd_pcm_readi.argtypes = [c.c_void_p, c.c_void_p, c.c_ulong]
+    alsa.snd_pcm_readi.restype = c.c_long
+    alsa.snd_pcm_close.argtypes = [c.c_void_p]
+    alsa.snd_pcm_format_value.argtypes = [c.c_char_p]
+    alsa.snd_strerror.argtypes = [c.c_int]
+    alsa.snd_strerror.restype = c.c_char_p
+
+    def checked(result):
+        if result < 0:
+            raise OSError(-result, alsa.snd_strerror(result).decode(errors='replace'))
+        return result
+
+    pcm = c.c_void_p()
+    capture, nonblocking, interleaved = 1, 1, 3
+    rate = 16000
+    checked(alsa.snd_pcm_open(c.byref(pcm), device.encode(), capture, nonblocking))
+    try:
+        checked(alsa.snd_pcm_set_params(pcm, alsa.snd_pcm_format_value(b'S16_LE'),
+                                        interleaved, 1, rate, 1, 100000))
+        samples = (c.c_int16 * 1024)()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            frames = alsa.snd_pcm_readi(pcm, samples, len(samples))
+            if frames == -errno.EAGAIN or frames == 0:
+                time.sleep(0.01)
+                continue
+            return {'device': device, 'frames': checked(frames), 'sample_rate': rate}
+        raise TimeoutError('No microphone samples received within two seconds')
+    finally:
+        alsa.snd_pcm_close(pcm)
 
 
 def write_melodies(directory):
@@ -360,6 +408,7 @@ class Audio:
                                     active_station=self.selected['id'] if self.selected else self.settings['station'],
                                     favorites=list(self.favorites),
                                     speaker=usb_pcm() is not None, notice=self.notice,
+                                    microphones=usb_microphones(),
                                     preview_event=self.preview_event if self.process and self.process.poll() is None else '',
                                     stations=[{'id': key, 'name': station[0]}
                                               for key, station in STATIONS.items()])
@@ -718,7 +767,23 @@ def run():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path, default=Path('/userdata/u1-audio'))
     parser.add_argument('--lan', action='store_true')
+    microphone = parser.add_mutually_exclusive_group()
+    microphone.add_argument('--list-microphones', action='store_true')
+    microphone.add_argument('--check-microphone', nargs='?', const='', metavar='PCM')
     args = parser.parse_args()
+    if args.list_microphones or args.check_microphone is not None:
+        devices = usb_microphones()
+        if args.list_microphones:
+            print(json.dumps(devices))
+            return
+        device = args.check_microphone or next(iter(devices), None)
+        if device not in devices:
+            parser.exit(1, 'USB Audio capture device not found\n')
+        try:
+            print(json.dumps(check_microphone(device)))
+        except OSError as exc:
+            parser.exit(1, f'Microphone test failed: {exc}\n')
+        return
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())

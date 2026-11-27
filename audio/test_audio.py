@@ -106,6 +106,9 @@ class AudioTest(unittest.TestCase):
             self.assertIsNone(audio.usb_pcm(root))
             (root / 'card9/usbid').touch()
             self.assertEqual(audio.usb_pcm(root), 'plughw:9,2')
+            (root / 'card0/pcm0c').mkdir()
+            (root / 'card9/pcm2c').mkdir()
+            self.assertEqual(audio.usb_microphones(root), ['plughw:3,0', 'plughw:9,2'])
             audio.write_melodies(root)
             for name, notes in audio.MELODIES.items():
                 with wave.open(str(root / f'{name}.wav')) as wav:

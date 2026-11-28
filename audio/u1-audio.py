@@ -597,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-WEB = """<!doctype html><html lang="pl"><meta charset="utf-8">
+WEB = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 Audio</title><style>
 body{font:16px system-ui;background:#151c20;color:#f5f7f8;margin:2rem auto;padding:0 1rem;max-width:36rem}
@@ -609,23 +609,196 @@ nav,form,.result{display:flex;gap:.5rem;flex-wrap:wrap;margin:.65rem 0}
 .result{align-items:center}.result span{flex:1;min-width:9rem}
 input[type=search]{flex:1;min-width:9rem;font:inherit;padding:.35rem}
 [aria-pressed=true]{border-color:#ffbb86}
-</style><h1>Audio</h1><p id="status" role="status"></p>
-<section><h2>Dźwięki drukarki</h2><div id="events"></div>
-<label><span>Głośność</span><input id="volume" type="range" min="0" max="100"></label></section>
-<section><h2>Radio internetowe</h2>
-<label><span>Stacja</span><select id="station"><option value="357">Radio 357</option>
+</style><header style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Audio</h1><select id="language" aria-label="Language"><option value="en">English</option><option value="it">Italiano</option><option value="pl">Polski</option></select></header><p id="status" role="status"></p>
+<section><h2 data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><div id="events"></div>
+<label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"></label></section>
+<section><h2 data-i18n="Radio internetowe">Radio internetowe</h2>
+<label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
 <option value="rns">Radio Nowy Świat</option></select></label>
-<label><span>Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"></label>
-<button id="radio">Odtwórz</button><button id="stopRadio" hidden>Zatrzymaj radio</button>
+<label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"></label>
+<button id="radio">Odtwórz</button><button id="stopRadio" hidden data-i18n="Zatrzymaj radio">Zatrzymaj radio</button>
 <button id="savePreset" aria-pressed="false">Dodaj do ulubionych</button></section>
 <section><h2>Radio Browser</h2>
-<form id="search"><input id="query" type="search" maxlength="64" required aria-label="Nazwa stacji" placeholder="Nazwa stacji">
-<button>Szukaj</button></form>
-<nav><button id="countries">Kraje</button><button id="favorites">Ulubione</button></nav>
+<form id="search"><input id="query" type="search" maxlength="64" required data-i18n-placeholder="Nazwa stacji" aria-label="Nazwa stacji" placeholder="Nazwa stacji">
+<button data-i18n="Szukaj">Szukaj</button></form>
+<nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-i18n="Ulubione">Ulubione</button></nav>
 <p id="catalogStatus" role="status"></p><div id="results"></div>
-<nav><button id="previous" hidden>Wstecz</button><button id="next" hidden>Dalej</button></nav></section>
+<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section>
 <script>
 const el=id=>document.getElementById(id);
+// Keep translations local to the web UI; API identifiers remain unchanged.
+const translations={
+  "Dźwięki drukarki": [
+    "Printer sounds",
+    "Suoni della stampante"
+  ],
+  "Głośność": [
+    "Volume",
+    "Volume"
+  ],
+  "Radio internetowe": [
+    "Internet radio",
+    "Radio Internet"
+  ],
+  "Stacja": [
+    "Station",
+    "Stazione"
+  ],
+  "Głośność radia": [
+    "Radio volume",
+    "Volume radio"
+  ],
+  "Odtwórz": [
+    "Play",
+    "Riproduci"
+  ],
+  "Zatrzymaj radio": [
+    "Stop radio",
+    "Ferma radio"
+  ],
+  "Dodaj do ulubionych": [
+    "Add to favorites",
+    "Aggiungi ai preferiti"
+  ],
+  "Nazwa stacji": [
+    "Station name",
+    "Nome della stazione"
+  ],
+  "Szukaj": [
+    "Search",
+    "Cerca"
+  ],
+  "Kraje": [
+    "Countries",
+    "Paesi"
+  ],
+  "Ulubione": [
+    "Favorites",
+    "Preferiti"
+  ],
+  "Wstecz": [
+    "Previous",
+    "Indietro"
+  ],
+  "Dalej": [
+    "Next",
+    "Avanti"
+  ],
+  "Wyłączony": [
+    "Off",
+    "Disattivato"
+  ],
+  "Wznosząca": [
+    "Ascending",
+    "Melodia crescente"
+  ],
+  "Fanfara": [
+    "Fanfare",
+    "Fanfara"
+  ],
+  "Podwójny ton": [
+    "Double tone",
+    "Doppio tono"
+  ],
+  "Alarm": [
+    "Alarm",
+    "Allarme"
+  ],
+  "Start": [
+    "Print start",
+    "Inizio stampa"
+  ],
+  "Zakończenie": [
+    "Print complete",
+    "Fine stampa"
+  ],
+  "Pauza": [
+    "Pause",
+    "Pausa"
+  ],
+  "Błąd": [
+    "Error",
+    "Errore"
+  ],
+  "Usługa audio nie odpowiada lub odrzuciła polecenie.": [
+    "Audio service unavailable or command rejected.",
+    "Servizio audio non disponibile o comando rifiutato."
+  ],
+  "Stop": [
+    "Stop",
+    "Ferma"
+  ],
+  "Odsłuch": [
+    "Preview",
+    "Ascolta"
+  ],
+  "Brak głośnika USB Audio Class. Podłącz głośnik do U1.": [
+    "USB Audio Class speaker not detected. Connect a speaker to the U1.",
+    "Altoparlante USB Audio Class non rilevato. Collega un altoparlante alla U1."
+  ],
+  "Błąd odtwarzania": [
+    "Playback error",
+    "Errore di riproduzione"
+  ],
+  "Radio gra": [
+    "Radio playing",
+    "Radio in riproduzione"
+  ],
+  "Łączenie ze stacją…": [
+    "Connecting to station…",
+    "Connessione alla stazione…"
+  ],
+  "Głośnik USB gotowy": [
+    "USB speaker ready",
+    "Altoparlante USB pronto"
+  ],
+  "Usuń z ulubionych": [
+    "Remove from favorites",
+    "Rimuovi dai preferiti"
+  ],
+  "Graj": [
+    "Play",
+    "Riproduci"
+  ],
+  "Pobieranie katalogu…": [
+    "Loading catalogue…",
+    "Caricamento del catalogo…"
+  ],
+  "Brak stacji na tej stronie.": [
+    "No stations on this page.",
+    "Nessuna stazione in questa pagina."
+  ],
+  "Nie udało się pobrać katalogu. Spróbuj ponownie.": [
+    "Could not load catalogue. Try again.",
+    "Impossibile caricare il catalogo. Riprova."
+  ]
+};
+const supported=['en','it','pl'];
+const browserLanguage=(navigator.language||'en').split('-')[0].toLowerCase();
+let language=supported.includes(browserLanguage)?browserLanguage:'en';
+try{const saved=localStorage.getItem('u1-audio-language');if(supported.includes(saved))language=saved;}catch{}
+const t=key=>language==='pl'?key:(translations[key]?.[language==='en'?0:1]??key);
+const messageKeys={};
+function message(id,key){messageKeys[id]=key;el(id).textContent=t(key);}
+function applyLanguage(){
+  document.documentElement.lang=language;
+  el('language').value=language;
+  el('language').setAttribute('aria-label',language==='it'?'Lingua':language==='pl'?'Język':'Language');
+  for(const node of document.querySelectorAll('[data-i18n]'))node.textContent=t(node.dataset.i18n);
+  for(const node of document.querySelectorAll('[data-i18n-placeholder]')){
+    node.placeholder=t(node.dataset.i18nPlaceholder);node.setAttribute('aria-label',node.placeholder);
+  }
+  for(const [key,name] of Object.entries(events)){
+    const select=el(key);select.previousElementSibling.textContent=t(name);
+    select.setAttribute('aria-label',t(name));
+    for(const option of select.options)option.textContent=t(options[option.value]);
+    previews[key].textContent=t(state?.preview_event===key?'Stop':'Odsłuch');
+  }
+  if(state){updatePreset();updateRows();}
+  else{el('radio').textContent=t('Odtwórz');el('savePreset').textContent=t('Dodaj do ulubionych');}
+  for(const [id,key] of Object.entries(messageKeys))message(id,key);
+}
+
 const options={off:'Wyłączony',rise:'Wznosząca',finish:'Fanfara',double:'Podwójny ton',alarm:'Alarm'};
 const events={start:'Start',complete:'Zakończenie',pause:'Pauza',error:'Błąd'};
 let state, requests=Promise.resolve(), catalogue, generation=0, rows=[];
@@ -639,7 +812,7 @@ async function request(path,body){
 }
 function queue(work){
   const task=requests.then(work);
-  requests=task.catch(()=>{el('status').textContent='Usługa audio nie odpowiada lub odrzuciła polecenie.'});
+  requests=task.catch(()=>{message('status','Usługa audio nie odpowiada lub odrzuciła polecenie.')});
   return requests;
 }
 function render(next,changed){
@@ -652,21 +825,21 @@ function render(next,changed){
   for(const key of [...Object.keys(events),'volume','radio_volume'])
     if(document.activeElement!==el(key)||changed===key)el(key).value=next[key];
   for(const [key,button] of Object.entries(previews))
-    button.textContent=next.preview_event===key?'Stop':'Odsłuch';
+    button.textContent=next.preview_event===key?t('Stop'):t('Odsłuch');
   if(!el('station').value)el('station').value=next.station;
   updatePreset();
-  el('status').textContent=!next.speaker?'Brak głośnika USB Audio Class. Podłącz głośnik do U1.':
+  message('status',!next.speaker?'Brak głośnika USB Audio Class. Podłącz głośnik do U1.':
     next.notice==='playback_error'?'Błąd odtwarzania':
-    next.playing==='radio'?'Radio gra':next.radio?'Łączenie ze stacją…':'Głośnik USB gotowy';
+    next.playing==='radio'?'Radio gra':next.radio?'Łączenie ze stacją…':'Głośnik USB gotowy');
   updateRows();
 }
 function updatePreset(){
   if(!state)return;
   const id=el('station').value;
-  el('radio').textContent=state.radio&&state.active_station===id?'Stop':'Odtwórz';
+  el('radio').textContent=state.radio&&state.active_station===id?t('Stop'):t('Odtwórz');
   const saved=state.favorites.includes(id);
   el('savePreset').setAttribute('aria-pressed',saved);
-  el('savePreset').textContent=saved?'Usuń z ulubionych':'Dodaj do ulubionych';
+  el('savePreset').textContent=saved?t('Usuń z ulubionych'):t('Dodaj do ulubionych');
 }
 function send(body){
   return queue(async()=>render(await request('/command',body),body.key));
@@ -684,9 +857,9 @@ function favorite(id){
 function updateRows(){
   for(const row of rows){
     if(!state||!row.play)continue;
-    row.play.textContent=state.radio&&state.active_station===row.id?'Stop':'Graj';
+    row.play.textContent=state.radio&&state.active_station===row.id?t('Stop'):t('Graj');
     const saved=state.favorites.includes(row.id);
-    row.save.textContent=saved?'Usuń z ulubionych':'Dodaj do ulubionych';
+    row.save.textContent=saved?t('Usuń z ulubionych'):t('Dodaj do ulubionych');
     row.save.setAttribute('aria-pressed',saved);
   }
 }
@@ -712,7 +885,7 @@ async function load(mode,query='',offset=0){
   const current=++generation;
   catalogue={mode,query,offset};
   el('previous').hidden=el('next').hidden=true;
-  el('catalogStatus').textContent='Pobieranie katalogu…';
+  message('catalogStatus','Pobieranie katalogu…');
   results([],mode);
   try{
     let result;
@@ -732,20 +905,20 @@ async function load(mode,query='',offset=0){
     if(current!==generation)return;
     if(result.status!=='ok')throw Error();
     results(result.items,mode);
-    el('catalogStatus').textContent=result.items.length?'':'Brak stacji na tej stronie.';
+    message('catalogStatus',result.items.length?'':'Brak stacji na tej stronie.');
     el('previous').hidden=offset===0;
     el('next').hidden=!result.more;
   }catch{
-    if(current===generation)el('catalogStatus').textContent='Nie udało się pobrać katalogu. Spróbuj ponownie.';
+    if(current===generation)message('catalogStatus','Nie udało się pobrać katalogu. Spróbuj ponownie.');
   }
 }
 for(const [key,name] of Object.entries(events)){
   const row=document.createElement('label'), title=document.createElement('span'),
     select=document.createElement('select'), preview=document.createElement('button');
-  title.textContent=name;select.id=key;select.setAttribute('aria-label',name);
-  for(const [value,text] of Object.entries(options))select.add(new Option(text,value));
+  title.textContent=t(name);select.id=key;select.setAttribute('aria-label',t(name));
+  for(const [value,text] of Object.entries(options))select.add(new Option(t(text),value));
   select.onchange=()=>set(key,select.value);
-  previews[key]=preview;preview.textContent='Odsłuch';preview.onclick=()=>send({action:'preview',event:key});
+  previews[key]=preview;preview.textContent=t('Odsłuch');preview.onclick=()=>send({action:'preview',event:key});
   row.append(title,select,preview);el('events').append(row);
 }
 for(const key of ['volume','radio_volume'])el(key).onchange=()=>set(key,Number(el(key).value));
@@ -759,6 +932,12 @@ el('favorites').onclick=()=>load('favorites');
 el('previous').onclick=()=>load(catalogue.mode,catalogue.query,Math.max(0,catalogue.offset-16));
 el('next').onclick=()=>load(catalogue.mode,catalogue.query,catalogue.offset+16);
 const refresh=()=>queue(async()=>render(await request('/state')));
+el('language').onchange=()=>{
+  language=el('language').value;
+  try{localStorage.setItem('u1-audio-language',language);}catch{}
+  applyLanguage();
+};
+applyLanguage();
 refresh();setInterval(()=>{if(!document.hidden)refresh();},2000);
 </script></html>"""
 

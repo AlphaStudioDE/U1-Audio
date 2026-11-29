@@ -24,6 +24,12 @@ The release packages are verified after unpacking. An ALSA diagnostic read PCM f
 
 Radio preserves the stream sample rate and channel count. Print chimes use 48 kHz stereo.
 
+## Community contribution
+
+Thanks to [ubaccu (Bottega3DLab)](https://github.com/ubaccu) for contributing [English, Italian and Polish web translations](https://github.com/ubaccu/U1-Audio/tree/contrib/multilingual-web), proposing and testing an **Audio shortcut in the Bespok3D Fluidd toolbar**, and verifying the **Wetech WI-61 USB audio adapter** with radio and print chimes.
+
+We integrated the translations into the development version and extended them to USB sound import and connected-device labels. We also built on the shortcut idea with one shared add-on for local and Bespok3D Fluidd, a floating fallback when the toolbar is unavailable, and automatic shortcut restoration when a Fluidd update replaces its web files.
+
 ## Downloads
 
 - [U1 Audio 0.2.2 packages](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)

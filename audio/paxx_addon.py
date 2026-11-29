@@ -6,11 +6,18 @@ from pathlib import Path
 import tarfile
 
 
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 NAME = f'u1-audio-{VERSION}.tar.gz'
 DEFINITION = 'usr/local/share/extended-pkg/u1-audio'
 ACTION = 'usr/local/bin/u1-audio-package'
 PANEL = 'usr/local/share/firmware-config/functions/91_actions_u1_audio.yaml'
+WEB_ROUTE = 'etc/nginx/fluidd.d/u1-audio.conf'
+
+# Open the service directly so its API stays on the panel's own origin.
+NGINX = """location ~ ^/audio/?$ {
+    return 302 http://$server_addr:8766/;
+}
+"""
 
 INSTALL = """#!/bin/sh
 set -eu
@@ -46,7 +53,13 @@ case "${1:-}" in
 esac
 """
 
-YAML = """quick_actions:
+YAML = """links:
+  u1-audio:
+    label: Audio
+    icon: "🎵"
+    url: /audio/
+    condition: null
+quick_actions:
   u1-audio:
     label: U1 Audio
     items:
@@ -96,6 +109,7 @@ PKG_BINARIES=u1-audio.py
     return {DEFINITION: (definition.encode(), 0o644),
             ACTION: (install.encode(), 0o755),
             PANEL: (YAML.encode(), 0o644),
+            WEB_ROUTE: (NGINX.encode(), 0o644),
             init_path: (init.encode(), 0o755)}
 
 

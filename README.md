@@ -1,10 +1,18 @@
-# U1 Audio 0.2.2
+# U1 Audio
 
 U1 Audio adds configurable print chimes and internet radio to Snapmaker U1.
 Playback runs locally through a USB Audio Class speaker. The web panel provides
 Radio Browser search, country browsing and favorites.
 
-Version 0.2.2 adds USB Audio Class capture discovery and a local ALSA diagnostic. See the [capture documentation](audio/README.md#usb-audio-capture).
+## What's new in 0.2.3
+
+- Import WAV and MP3 from the root of a USB drive using **Import from USB**, or upload from the web panel. USB import shows the current file and progress, with **Cancel** and **OK**. Sounds are deduplicated and stored in `/userdata/u1-audio/sounds/`.
+- The web panel supports all **26 locales** shared by the two Fluid GUI builds, including separate Chinese and Portuguese variants and a right-to-left layout for Hebrew.
+- The same **Fluidd shortcut** add-on works for a local Fluidd web root and the Bespok3D Fluidd web root on the printer. It adds **U1 Audio** to the toolbar or shows a floating link and restores the shortcut when Fluidd replaces its web files. The Paxx12 maintainer overlay also adds **Audio** under **Firmware Config → Links**.
+- Connected USB keyboards, pointing devices, touchpads and controllers can appear in the Audio panel. A supported controller can navigate, activate and go back. A USB mouse can move the panel cursor, click and scroll.
+- **Pair Bluetooth**, next to **Import from USB**, adds discovery and pairing for ordinary USB Bluetooth adapters through BlueZ and sends audio to an A2DP output through BlueALSA. **Use USB** switches the output back. A self-pairing Bluetooth transmitter that presents a USB Audio Class output follows the existing USB audio path.
+
+The web additions operate from the Audio panel and preserve the factory touchscreen interface.
 
 ## Validate and build
 
@@ -18,9 +26,19 @@ Build the Bespok3D package using the upstream b3-builder CLI:
 `python audio/build_bespok3d.py /path/to/b3-builder/dist/cli/main.js --out dist`.
 The supplied .b3 can be imported locally through Bespok3D Desktop.
 
-## Verification status
+## Verification
 
-The release packages are verified after unpacking. An ALSA diagnostic read PCM from a USB Audio capture interface on a physical U1. Testing a separate microphone during speaker playback and installing each 0.2.2 package on hardware are pending.
+| Hardware or environment | Result |
+| --- | --- |
+| Snapmaker U1, Linux 6.1.99, Jieli USB Composite Device (`4c4a:4155`) and Nor-Tec streaming mic (`3206:1278`) | Played an 800 Hz tone through the USB speaker while capturing 38,400 frames at 48 kHz from the separate USB microphone. The captured signal contained the tone. Samples stayed in RAM. |
+| ZXWMicroChip ZXW-KEYBOARD (`5566:0008`) | Detected by the U1 kernel after plugging it in. The Audio device parser classified it as a keyboard. |
+| Sony DualSense (`054c:0ce6`) | Live U1 input and event-stream tests received stick and D-pad directions, Cross as activate and Circle as back. Browser focus, button activation and back were verified separately in Edge. |
+| Logitech G502 | The U1 kernel reported movement on both axes, both scroll directions and five mouse buttons. Cursor, click and scroll were verified separately in Edge. The physical mouse-to-panel path still needs a combined test. |
+| BDA PowerA wireless controller (`20d6:0002`) | Detected over USB, with no stick or button events observed over the cable on either U1 or Windows. |
+| Fluidd 1.38.0 and 1.38.1, plus a copy of the Bespok3D Fluidd index from a physical U1 | Verified shortcut installation, restoration after replacing web files, and removal. Updating a running Bespok3D installation still needs a live test. |
+| Bluetooth USB adapter and speaker | Verified BlueZ access and no-adapter detection on U1. Simulated discovery, pairing, A2DP output selection and return to USB on the U1, and checked the dialog in Edge. Physical pairing and playback are pending. |
+
+Touchpad detection was checked with simulated input data. The 26-locale selector and Hebrew layout were checked in Edge. The new packages and the physical USB drive import still need installation and import tests on U1.
 
 Radio preserves the stream sample rate and channel count. Print chimes use 48 kHz stereo.
 
@@ -32,9 +50,8 @@ We integrated the translations into the development version and extended them to
 
 ## Downloads
 
-- [U1 Audio 0.2.2 packages](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)
-- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.2/Paxx12-U1-Audio-0.2.2-integracja.zip)
-- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.2/u1-audio-0.2.2.b3)
-
-USB audio playback was confirmed on a physical Snapmaker U1. Installation and
-playback via each packaged distribution path still need separate hardware tests.
+- [U1 Audio 0.2.3 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.3)
+- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.3/Fluid-U1-Audio-0.2.3-overlay.tar.gz)
+- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.3/Paxx12-U1-Audio-0.2.3-integracja.zip)
+- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.3/u1-audio-0.2.3.b3)
+- [Previous 0.2.2 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)

@@ -1,7 +1,7 @@
 {
   "name": "u1-audio",
   "title": "U1 Audio",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": "AlphaStudioDE",
   "publisher": "AlphaStudioDE",
   "description": "USB Audio Class chimes for print start, completion, pause and errors, with Radio Browser search, countries and favorites.",
@@ -20,7 +20,7 @@
     "service": [{
       "name": "u1-audio",
       "command": "$BESPOK3D/bin/u1-audio",
-      "args": ["--lan", "--data", "$BESPOK3D/var/lib/u1-audio"],
+      "args": ["--lan", "--data", "$BESPOK3D/var/lib/u1-audio", "--fluidd-root", "/home/lava/fluidd"],
       "autostart": true,
       "ports": [8766]
     }]

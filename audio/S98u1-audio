@@ -8,7 +8,7 @@ logfile=/userdata/u1-audio.log
 
 case "${1:-}" in
     start)
-        start-stop-daemon -S -b -m -p "$pidfile" -x "$program" -- "$service" --lan >>"$logfile" 2>&1
+        start-stop-daemon -S -b -m -p "$pidfile" -x "$program" -- "$service" --lan --fluidd-root /home/lava/fluidd >>"$logfile" 2>&1
         ;;
     stop)
         start-stop-daemon -K -p "$pidfile" -x "$program" || true

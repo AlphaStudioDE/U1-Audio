@@ -4,6 +4,17 @@ U1 Audio adds configurable print chimes and internet radio to Snapmaker U1.
 Playback runs locally through a USB Audio Class speaker. The web panel provides
 Radio Browser search, country browsing and favorites.
 
+## Windows installer for existing Paxx firmware
+
+U1 Audio 0.2.5 adds a standalone Windows 64-bit installer. It discovers
+printers on the local network and also accepts a manual IPv4 address. Enable
+SSH on the printer, choose the printer, verify its SSH host key on first use,
+and select **Install or update**. The masked root password field is editable.
+The installer uses SSH internally and opens the Audio panel after checking the
+service. **Remove** keeps sounds and settings. This installer has been tested
+on Windows with live discovery and simulated installation. Installation and
+reboot persistence on a physical Paxx printer remain to be verified.
+
 ## Radio fixes in 0.2.4
 
 - All five built-in presets now use the same certificate-verifying HTTP(S) relay as Radio Browser. This fixes the FFmpeg TLS certificate errors reproduced on the Snapmaker U1.
@@ -56,9 +67,11 @@ We integrated the translations into the development version and extended them to
 
 ## Downloads
 
-- [U1 Audio 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
-- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.4/Fluid-U1-Audio-0.2.4-overlay.tar.gz)
-- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.4/Paxx12-U1-Audio-0.2.4-integracja.zip)
-- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.4/u1-audio-0.2.4.b3)
+- [U1 Audio 0.2.5 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.5)
+- [Windows installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup.exe)
+- [Previous 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
+- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Fluid-U1-Audio-0.2.5-overlay.tar.gz)
+- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-integracja.zip)
+- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/u1-audio-0.2.5.b3)
 - [Previous 0.2.3 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.3)
 - [Previous 0.2.2 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)

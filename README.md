@@ -20,6 +20,11 @@ manager or terminal in a desktop session. The Linux build targets Ubuntu
 22.04 and newer compatible distributions with glibc 2.35 or later. The same
 printer selection, SSH and removal steps apply.
 
+On Debian-based systems, install the `.deb` and open **U1 Audio – Paxx Setup**
+from the applications menu. For the portable AppImage, allow the file to run
+as a program and open it. If FUSE is unavailable, launch the AppImage with
+`--appimage-extract-and-run`.
+
 ## Radio fixes in 0.2.4
 
 - All five built-in presets now use the same certificate-verifying HTTP(S) relay as Radio Browser. This fixes the FFmpeg TLS certificate errors reproduced on the Snapmaker U1.
@@ -75,6 +80,8 @@ We integrated the translations into the development version and extended them to
 - [U1 Audio 0.2.5 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.5)
 - [Windows installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup.exe)
 - [Linux x86-64 installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup-Linux-x86_64.tar.gz)
+- [Linux Debian package (amd64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/u1-audio-paxx-setup_0.2.5_amd64.deb)
+- [Portable Linux AppImage (x86-64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup-Linux-x86_64.AppImage)
 - [Previous 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
 - [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Fluid-U1-Audio-0.2.5-overlay.tar.gz)
 - [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-integracja.zip)

@@ -6,24 +6,35 @@ Radio Browser search, country browsing and favorites.
 
 ## Desktop installers for existing Paxx firmware
 
-U1 Audio 0.2.5 adds a standalone Windows 64-bit installer. It discovers
-printers on the local network and also accepts a manual IPv4 address. Enable
-SSH on the printer, choose the printer, verify its SSH host key on first use,
-and select **Install or update**. The masked root password field is editable.
-The installer uses SSH internally and opens the Audio panel after checking the
-service. **Remove** keeps sounds and settings. This installer has been tested
-on Windows with live discovery and simulated installation. Installation and
-reboot persistence on a physical Paxx printer remain to be verified.
+Use one of these installers on your computer if your Snapmaker U1 already
+runs Paxx Extended Firmware.
 
-For Linux x86-64, extract the tar.gz and run the executable from your file
-manager or terminal in a desktop session. The Linux build targets Ubuntu
-22.04 and newer compatible distributions with glibc 2.35 or later. The same
-printer selection, SSH and removal steps apply.
+| Platform | Download | How to start |
+| --- | --- | --- |
+| Windows 64-bit | [Setup .exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup.exe) | Double-click the downloaded file. |
+| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/u1-audio-paxx-setup_0.2.5_amd64.deb) | Install the package and open **U1 Audio – Paxx Setup** from the applications menu. |
+| Linux x86-64, portable | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup-Linux-x86_64.AppImage) | Mark the file executable and open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`. |
+| Linux x86-64, archive | [tar.gz](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup-Linux-x86_64.tar.gz) | Extract the archive and run the included executable. |
 
-On Debian-based systems, install the `.deb` and open **U1 Audio – Paxx Setup**
-from the applications menu. For the portable AppImage, allow the file to run
-as a program and open it. If FUSE is unavailable, launch the AppImage with
-`--appimage-extract-and-run`.
+Linux builds target desktops with glibc 2.35 or later. They were built and
+tested on Ubuntu 22.04.
+
+1. Enable SSH on the printer and wait for any print to finish.
+2. Start the installer. Select the discovered printer or enter its IPv4 address.
+3. Confirm the printer's SSH host key on the first connection, then choose
+   **Install or update**. The masked root password field defaults to
+   `snapmaker` and can be changed.
+4. The installer opens the Audio panel in your browser once the service responds.
+
+The installer uses authenticated SSH internally and does not flash firmware.
+**Remove** uninstalls the Audio service from the printer and keeps its sounds
+and settings. Removing the desktop `.deb` uninstalls the launcher on your PC.
+
+The Windows GUI and local discovery were tested. On Ubuntu 22.04, the
+`.deb` was installed and removed, and the GUI launched from the installed
+package and from the AppImage in extraction mode. The published downloads
+were checked by SHA-256. Installation and startup after reboot on a physical
+Paxx printer still need verification. [Successful Linux build and tests](https://github.com/AlphaStudioDE/U1-Audio/actions/runs/46305509899)
 
 ## Radio fixes in 0.2.4
 

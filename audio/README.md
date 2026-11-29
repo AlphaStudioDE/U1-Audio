@@ -12,6 +12,14 @@ Install one audio package per printer. Each package starts a local service on po
 
 Radio playback leaves sample rate and channel count at the stream defaults. ALSA plughw converts the output when the USB device requires it. Print chimes use 48 kHz stereo.
 
+## Web panel languages
+
+The browser panel supports English, Italian and Polish. On first visit it uses the browser language when supported, otherwise English. The language selector switches the interface immediately and remembers the choice in the browser's local storage. This affects the web panel only, not the printer touchscreen or radio station names.
+
+## USB audio adapter
+
+A USB Audio Class sound adapter with a 3.5 mm output can also be used with separately powered analog speakers. The Wetech WI-61 adapter was tested successfully on a Snapmaker U1 with the Bespok3D package, including radio playback and automatic print start, pause and completion chimes. Use the adapter's audio output rather than the microphone input. No changes to Klipper, Moonraker configuration or print G-code are required.
+
 ## USB Audio capture
 
 The service lists USB Audio Class capture inputs as ALSA PCM identifiers in

@@ -4,7 +4,7 @@ U1 Audio adds configurable print chimes and internet radio to Snapmaker U1.
 Playback runs locally through a USB Audio Class speaker. The web panel provides
 Radio Browser search, country browsing and favorites.
 
-## Windows installer for existing Paxx firmware
+## Desktop installers for existing Paxx firmware
 
 U1 Audio 0.2.5 adds a standalone Windows 64-bit installer. It discovers
 printers on the local network and also accepts a manual IPv4 address. Enable
@@ -14,6 +14,11 @@ The installer uses SSH internally and opens the Audio panel after checking the
 service. **Remove** keeps sounds and settings. This installer has been tested
 on Windows with live discovery and simulated installation. Installation and
 reboot persistence on a physical Paxx printer remain to be verified.
+
+For Linux x86-64, extract the tar.gz and run the executable from your file
+manager or terminal in a desktop session. The Linux build targets Ubuntu
+22.04 and newer compatible distributions with glibc 2.35 or later. The same
+printer selection, SSH and removal steps apply.
 
 ## Radio fixes in 0.2.4
 
@@ -69,6 +74,7 @@ We integrated the translations into the development version and extended them to
 
 - [U1 Audio 0.2.5 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.5)
 - [Windows installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup.exe)
+- [Linux x86-64 installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-Setup-Linux-x86_64.tar.gz)
 - [Previous 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
 - [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Fluid-U1-Audio-0.2.5-overlay.tar.gz)
 - [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.5/Paxx12-U1-Audio-0.2.5-integracja.zip)

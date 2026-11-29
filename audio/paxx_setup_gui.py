@@ -77,6 +77,9 @@ class Setup:
         icon = Path(__file__).with_name('paxx-speaker.ico')
         if icon.is_file() and sys.platform == 'win32':
             self.root.iconbitmap(default=str(icon))
+        elif (png := icon.with_suffix('.png')).is_file():
+            self.icon = tk.PhotoImage(file=png)
+            self.root.iconphoto(True, self.icon)
         self.root.geometry('560x445')
         self.root.minsize(500, 420)
         self.root.configure(bg='#101923')
@@ -157,7 +160,10 @@ class Setup:
         threading.Thread(target=self.transfer, args=(ip, password, action), daemon=True).start()
 
     def transfer(self, ip, password, action):
-        config = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'U1 Audio'
+        if sys.platform == 'win32':
+            config = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'U1 Audio'
+        else:
+            config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'u1-audio'
         known = config / 'known_hosts'
         parent = self
 
@@ -175,7 +181,7 @@ class Setup:
                 client.save_host_keys(str(known))
 
         try:
-            config.mkdir(exist_ok=True)
+            config.mkdir(mode=0o700, parents=True, exist_ok=True)
             with paramiko.SSHClient() as client:
                 if known.exists():
                     client.load_host_keys(str(known))
@@ -208,4 +214,15 @@ class Setup:
 
 
 if __name__ == '__main__':
-    Setup().root.mainloop()
+    app = Setup()
+    if sys.argv[1:] == ['--smoke-test']:
+        try:
+            app.root.update_idletasks()
+            assert app.root.winfo_ismapped()
+            assert app.password.get() == 'snapmaker'
+            assert b'@ACTION@' in Path(__file__).with_name('setup.sh').read_bytes()
+            print('Installer window and bundled setup payload verified.')
+        finally:
+            app.root.destroy()
+    else:
+        app.root.mainloop()

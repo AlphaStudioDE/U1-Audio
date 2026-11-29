@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -197,21 +198,34 @@ If desired, turn SSH back off after verifying the panel.
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('out', type=Path)
-    parser.add_argument('--exe', action='store_true', help='Also build a Windows GUI with PyInstaller')
+    gui = parser.add_mutually_exclusive_group()
+    gui.add_argument('--exe', action='store_true', help='Also build a Windows GUI with PyInstaller')
+    gui.add_argument('--linux', action='store_true', help='Also build a Linux x86-64 GUI with PyInstaller')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).resolve().parent
     package = args.out / f'Paxx12-U1-Audio-{VERSION}-Windows-Setup.zip'
     build(source, package)
-    if args.exe:
-        icon = source / 'paxx-speaker.ico'
+    if args.exe or args.linux:
+        import platform
+        if args.linux and (sys.platform != 'linux' or platform.machine() != 'x86_64'):
+            parser.error('--linux requires a Linux x86-64 build host')
+        icon = source / ('paxx-speaker.png' if args.linux else 'paxx-speaker.ico')
+        name = f'Paxx12-U1-Audio-{VERSION}-Setup'
+        platform_flags = ['--windowed', '--icon', str(icon)]
+        if args.linux:
+            name += '-Linux-x86_64'
+            platform_flags = []
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             with ZipFile(package) as archive:
                 (work / 'setup.sh').write_bytes(archive.read('setup.sh'))
-            subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
-                            '--name', f'Paxx12-U1-Audio-{VERSION}-Setup', '--distpath', str(args.out.resolve()),
+            subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', *platform_flags,
+                            '--name', name, '--distpath', str(args.out.resolve()),
                             '--workpath', str(work / 'build'), '--specpath', str(work),
-                            '--icon', str(icon), '--add-data', f'{icon}:.',
+                            '--add-data', f'{icon}:.',
                             '--add-data', f'{work / "setup.sh"}:.', str(source / 'paxx_setup_gui.py')],
                            check=True)
+        if args.linux:
+            with tarfile.open(args.out / f'{name}.tar.gz', 'w:gz') as archive:
+                archive.add(args.out / name, arcname=name)

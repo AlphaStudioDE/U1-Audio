@@ -1,0 +1,32 @@
+name: Paxx Linux installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y python3-tk python3-venv xvfb xauth
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install 'pyinstaller==6.22.3' 'paramiko==5.0.0' 'zeroconf==0.154.0'
+      - name: Test and package
+        run: |
+          .venv/bin/python -m unittest discover -s audio
+          .venv/bin/python audio/build_paxx_user.py dist --linux
+          installer="$(find dist -maxdepth 1 -type f -name '*-Linux-x86_64' -print)"
+          xvfb-run -a "$installer" --smoke-test
+          file "$installer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paxx-linux-x86_64
+          path: dist/*-Linux-x86_64.tar.gz
+          if-no-files-found: error

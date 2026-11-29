@@ -119,6 +119,11 @@ CATALOG_SERVERS = ('de1.api.radio-browser.info', 'nl1.api.radio-browser.info')
 PAGE_SIZE = 16
 RADIO_AGENT = 'Snapmaker-U1-Fluid-Audio/1.0'
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+UNAVAILABLE_STREAMS = {
+    ('68df3c3b-d0e5-4290-8a5e-364a33e2d334', 'https://stream.zeno.fm/jqhhzffjynbuv'),
+    ('dba1b7bc-6b92-409c-a543-8b42eec25636', 'https://streaming.shoutcast.com/100-hip-hop-and-rnb-fm'),
+    ('3998f9ae-ed80-4319-8109-0acb29efb256', 'https://playerservices.streamtheworld.com/api/livestream-redirect/BHFMAAC.aac'),
+}
 
 
 def catalog_station(item):
@@ -126,6 +131,8 @@ def catalog_station(item):
     if not all(isinstance(value, str) for value in (key, name, url, codec)):
         return None
     if not UUID.fullmatch(key) or not name.strip() or len(url) > 2048 or codec not in ('mp3', 'aac'):
+        return None
+    if (key, url) in UNAVAILABLE_STREAMS:
         return None
     try:
         stream_address(url)
@@ -205,6 +212,23 @@ def connect_public(address, timeout, source_address=None):
     raise OSError('No reachable public stream address')
 
 
+class RadioResponse(http.client.HTTPResponse):
+    def _read_status(self):
+        # The standard parser closes the stream on an ICY status line.
+        line = self.fp.readline(65537)
+        if len(line) > 65536:
+            raise http.client.LineTooLong('status line')
+        if not line:
+            raise http.client.RemoteDisconnected('Server sent no HTTP status')
+        if line.rstrip(b'\r\n') == b'ICY 200 OK':
+            return 'HTTP/1.0', 200, 'OK'
+        fields = line.decode('iso-8859-1').split(None, 2)
+        if len(fields) < 2 or not fields[0].startswith('HTTP/') or not re.fullmatch(r'[1-9][0-9]{2}', fields[1]):
+            raise http.client.BadStatusLine(line)
+        version, status, *reason = fields
+        return version, int(status), reason[0] if reason else ''
+
+
 def relay_stream(url, pipe, cancel):
     # Resolve and pin the address at connect time for each redirect. FFmpeg
     # receives audio on stdin and has no network protocol enabled for this input.
@@ -216,6 +240,7 @@ def relay_stream(url, pipe, cancel):
             kind = http.client.HTTPSConnection if address.scheme == 'https' else http.client.HTTPConnection
             connection = kind(address.hostname, address.port, timeout=5)
             connection._create_connection = connect_public
+            connection.response_class = RadioResponse
             try:
                 resource = address.path or '/'
                 if address.query:
@@ -229,6 +254,7 @@ def relay_stream(url, pipe, cancel):
                         url = urljoin(url, location)
                         continue
                     if response.status != 200:
+                        logging.warning('Radio stream at %s returned HTTP %d', address.hostname, response.status)
                         return
                     while not cancel.is_set():
                         chunk = response.read1(8192)
@@ -239,8 +265,9 @@ def relay_stream(url, pipe, cancel):
                     return
             finally:
                 connection.close()
-    except (OSError, ValueError, http.client.HTTPException):
-        pass
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        if not cancel.is_set() and not isinstance(error, BrokenPipeError):
+            logging.warning('Radio relay failed (%s)', type(error).__name__)
     finally:
         try:
             pipe.close()
@@ -777,20 +804,19 @@ class Audio:
         self.process = self.kind = None
         self.preview_event = ''
 
-    def play(self, kind, source, volume, demuxer=None, *, relay=False):
+    def play(self, kind, source, volume):
         pcm = self.bluetooth.pcm()
         if not pcm:
             self.notice = 'no_speaker'
             return False
         self.stop_child()
         flags = []
+        relay = kind == 'radio'
         if relay:
-            flags = ['-protocol_whitelist', 'pipe', '-f', demuxer]
+            flags = ['-protocol_whitelist', 'pipe', '-format_whitelist', 'mp3,aac',
+                     '-probesize', '65536', '-analyzeduration', '1500000']
         elif kind == 'chime':
             flags = ['-protocol_whitelist', 'file', '-f', 'mp3' if str(source).lower().endswith('.mp3') else 'wav']
-        elif kind == 'radio':
-            flags = ['-rw_timeout', '5000000', '-protocol_whitelist',
-                     'https,http,tls,tcp', '-tls_verify', '1', '-f', demuxer]
         output_format = [] if kind == 'radio' else ['-ac', '2', '-ar', '48000']
         try:
             self.process = subprocess.Popen(
@@ -829,11 +855,10 @@ class Audio:
             self.stop_child()
         if self.radio and not self.process and time.monotonic() >= self.retry_at:
             if self.selected:
-                ok = self.play('radio', self.selected['url'], self.settings['radio_volume'],
-                               self.selected['codec'], relay=True)
+                ok = self.play('radio', self.selected['url'], self.settings['radio_volume'])
             else:
-                _, url, demuxer = STATIONS[self.settings['station']]
-                ok = self.play('radio', url, self.settings['radio_volume'], demuxer)
+                _, url, _ = STATIONS[self.settings['station']]
+                ok = self.play('radio', url, self.settings['radio_volume'])
             if not ok:
                 self.retry_at = time.monotonic() + 5
 

@@ -4,6 +4,12 @@ U1 Audio adds configurable print chimes and internet radio to Snapmaker U1.
 Playback runs locally through a USB Audio Class speaker. The web panel provides
 Radio Browser search, country browsing and favorites.
 
+## Radio fixes in 0.2.4
+
+- All five built-in presets now use the same certificate-verifying HTTP(S) relay as Radio Browser. This fixes the FFmpeg TLS certificate errors reproduced on the Snapmaker U1.
+- Added support for legacy SHOUTcast `ICY 200 OK` responses and automatic MP3/AAC format detection. Radio still preserves the stream's channel count and sample rate.
+- Excluded the failing Radio Browser endpoints for **100 NU-DISCO CENTRAL RADIO** (HTTP 404), **100 Hip Hop and RNB FM (Official)** (HTTP 504) and **BH FM 102.1 MHz** (timeout). The filters match the specific station and URL, so a corrected stream can appear again.
+
 ## What's new in 0.2.3
 
 - Import WAV and MP3 from the root of a USB drive using **Import from USB**, or upload from the web panel. USB import shows the current file and progress, with **Cancel** and **OK**. Sounds are deduplicated and stored in `/userdata/u1-audio/sounds/`.
@@ -50,8 +56,9 @@ We integrated the translations into the development version and extended them to
 
 ## Downloads
 
-- [U1 Audio 0.2.3 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.3)
-- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.3/Fluid-U1-Audio-0.2.3-overlay.tar.gz)
-- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.3/Paxx12-U1-Audio-0.2.3-integracja.zip)
-- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.3/u1-audio-0.2.3.b3)
+- [U1 Audio 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
+- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.4/Fluid-U1-Audio-0.2.4-overlay.tar.gz)
+- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.4/Paxx12-U1-Audio-0.2.4-integracja.zip)
+- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.4/u1-audio-0.2.4.b3)
+- [Previous 0.2.3 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.3)
 - [Previous 0.2.2 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)

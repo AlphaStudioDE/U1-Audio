@@ -47,7 +47,7 @@ class AudioTest(unittest.TestCase):
             with patch.object(restored, 'play', return_value=True) as player, \
                  patch.object(audio, 'usb_pcm', return_value='plughw:3,0'):
                 restored.command({'action': 'radio', 'station': station['id'], 'enabled': True})
-                player.assert_called_once_with('radio', station['url'], 35, 'mp3', relay=True)
+                player.assert_called_once_with('radio', station['url'], 35)
                 self.assertEqual(restored.snapshot()['active_station'], station['id'])
                 restored.command({'action': 'radio', 'station': station['id'], 'enabled': False})
                 self.assertFalse(restored.snapshot()['radio'])
@@ -148,17 +148,36 @@ class AudioTest(unittest.TestCase):
     def test_radio_leaves_sample_rate_and_channels_to_stream_and_alsa(self):
         with tempfile.TemporaryDirectory() as directory:
             service = audio.Audio(Path(directory))
-            for demuxer, relay in (('mp3', False), ('aac', True)):
-                with self.subTest(demuxer=demuxer, relay=relay), \
-                     patch.object(audio, 'usb_pcm', return_value='plughw:3,0'), \
-                     patch.object(audio.subprocess, 'Popen') as spawn, \
-                     patch.object(audio.threading, 'Thread'):
-                    self.assertTrue(service.play('radio', 'https://example.com/stream',
-                                                 35, demuxer, relay=relay))
-                    args = spawn.call_args.args[0]
-                    self.assertNotIn('-ac', args)
-                    self.assertNotIn('-ar', args)
-                    self.assertEqual(args[-3:], ['-f', 'alsa', 'plughw:3,0'])
+            with patch.object(audio, 'usb_pcm', return_value='plughw:3,0'), \
+                 patch.object(audio.subprocess, 'Popen') as spawn, \
+                 patch.object(audio.threading, 'Thread'):
+                service.command({'action': 'radio', 'station': '357', 'enabled': True})
+                args = spawn.call_args.args[0]
+                self.assertIn('pipe:0', args)
+                self.assertNotIn(audio.STATIONS['357'][1], args)
+                self.assertEqual(args[args.index('-format_whitelist') + 1], 'mp3,aac')
+                self.assertNotIn('-ac', args)
+                self.assertNotIn('-ar', args)
+                self.assertEqual(args[-3:], ['-f', 'alsa', 'plughw:3,0'])
+
+    def test_icy_response_preserves_headers_and_audio(self):
+        from unittest.mock import Mock
+
+        connection = Mock()
+        connection.makefile.return_value = io.BytesIO(
+            b'ICY 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 5\r\n\r\naudio')
+        response = audio.RadioResponse(connection)
+        response.begin()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader('Content-Type'), 'audio/mpeg')
+        self.assertEqual(response.read(), b'audio')
+
+    def test_removed_stream_can_reappear_with_new_endpoint(self):
+        key, url = next(iter(audio.UNAVAILABLE_STREAMS))
+        station = {'id': key, 'name': 'Station', 'url': url, 'codec': 'mp3'}
+        self.assertIsNone(audio.catalog_station(station))
+        replacement = station | {'url': 'https://example.com/replacement.mp3'}
+        self.assertEqual(audio.catalog_station(replacement), replacement)
 
     def test_http_settings_preview_and_radio(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -190,7 +209,7 @@ class AudioTest(unittest.TestCase):
                     self.assertTrue(active['radio'])
                     self.assertEqual(active['station'], 'kexp')
                     self.assertTrue(command({'action': 'radio', 'station': 'fip', 'enabled': False})['radio'])
-                    play.assert_called_with('radio', audio.STATIONS['kexp'][1], 35, 'aac')
+                    play.assert_called_with('radio', audio.STATIONS['kexp'][1], 35)
                     self.assertFalse(command({'action': 'radio', 'enabled': False})['radio'])
                 with self.assertRaises(urllib.error.HTTPError) as error:
                     command({'action': 'set', 'key': 'station', 'value': 'http://localhost'})

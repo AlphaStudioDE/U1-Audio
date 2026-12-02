@@ -9,12 +9,39 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import wave
 
 spec = importlib.util.spec_from_file_location('u1_audio', Path(__file__).with_name('u1-audio.py'))
 audio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audio)
+
+
+class BlueALSACompatibilityTest(unittest.IsolatedAsyncioTestCase):
+    async def test_object_manager_selects_pcm_interfaces(self):
+        pcm = {'Mode': object()}
+        call = AsyncMock(return_value=[{
+            '/pcm': {'org.bluealsa.PCM1': pcm},
+            '/other': {'org.bluealsa.Other': {}},
+        }])
+        self.assertEqual(await audio.BluetoothOutput().bluealsa_streams(call), {'/pcm': pcm})
+        call.assert_awaited_once_with('/org/bluealsa', 'org.freedesktop.DBus.ObjectManager',
+                                      'GetManagedObjects', destination='org.bluealsa')
+
+    async def test_falls_back_when_object_manager_is_missing(self):
+        streams = {'/pcm': {}}
+        for error in ('UnknownMethod', 'UnknownInterface'):
+            with self.subTest(error=error):
+                call = AsyncMock(side_effect=[ValueError(f'org.freedesktop.DBus.Error.{error}'), [streams]])
+                self.assertEqual(await audio.BluetoothOutput().bluealsa_streams(call), streams)
+                self.assertEqual(call.await_count, 2)
+                self.assertEqual(call.await_args.args, ('/org/bluealsa', 'org.bluealsa.Manager1', 'GetPCMs'))
+
+    async def test_access_denied_is_reported_without_fallback(self):
+        call = AsyncMock(side_effect=ValueError('org.freedesktop.DBus.Error.AccessDenied'))
+        with self.assertRaisesRegex(ValueError, 'AccessDenied'):
+            await audio.BluetoothOutput().bluealsa_streams(call)
+        call.assert_awaited_once()
 
 
 class AudioTest(unittest.TestCase):

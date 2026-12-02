@@ -394,6 +394,19 @@ class BluetoothOutput:
         return {'available': True, 'devices': [
             {key: value for key, value in row.items() if key != 'path'} for row in devices]}
 
+    async def bluealsa_streams(self, call):
+        try:
+            objects = (await call('/org/bluealsa', 'org.freedesktop.DBus.ObjectManager',
+                                  'GetManagedObjects', destination='org.bluealsa'))[0]
+        except ValueError as exc:
+            if str(exc) not in ('org.freedesktop.DBus.Error.UnknownMethod',
+                                'org.freedesktop.DBus.Error.UnknownInterface'):
+                raise
+            return (await call('/org/bluealsa', 'org.bluealsa.Manager1', 'GetPCMs',
+                               destination='org.bluealsa'))[0]
+        return {path: interfaces['org.bluealsa.PCM1'] for path, interfaces in objects.items()
+                if 'org.bluealsa.PCM1' in interfaces}
+
     async def connect_speaker(self, bus, call, path, paired):
         from dbus_next import DBusError
         from dbus_next.service import ServiceInterface, method
@@ -443,8 +456,7 @@ class BluetoothOutput:
                     await call(path, 'org.bluez.Device1', 'ConnectProfile', 's', [wanted])
                 except ValueError:
                     pass
-            streams = (await call('/org/bluealsa', 'org.bluealsa.Manager1', 'GetPCMs',
-                                  destination='org.bluealsa'))[0]
+            streams = await self.bluealsa_streams(call)
             for props in streams.values():
                 if (props.get('Device') and props['Device'].value == path
                         and props.get('Mode') and props['Mode'].value == 'sink'

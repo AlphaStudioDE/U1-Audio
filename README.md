@@ -74,7 +74,7 @@ The supplied .b3 can be imported locally through Bespok3D Desktop.
 | Logitech G502 | The U1 kernel reported movement on both axes, both scroll directions and five mouse buttons. Cursor, click and scroll were verified separately in Edge. The physical mouse-to-panel path still needs a combined test. |
 | BDA PowerA wireless controller (`20d6:0002`) | Detected over USB, with no stick or button events observed over the cable on either U1 or Windows. |
 | Fluidd 1.38.0 and 1.38.1, plus a copy of the Bespok3D Fluidd index from a physical U1 | Verified shortcut installation, restoration after replacing web files, and removal. Updating a running Bespok3D installation still needs a live test. |
-| Bluetooth USB adapter and speaker | Verified BlueZ access and no-adapter detection on U1. Simulated discovery, pairing, A2DP output selection and return to USB on the U1, and checked the dialog in Edge. Physical pairing and playback are pending. |
+| Bluetooth USB adapter and speaker | Bottega3DLab confirmed pairing and A2DP playback on a Snapmaker U1 with Bespok3D, Fluidd, BlueALSA 4.1.1, a TP-Link UB500 (USB ID `2357:0604`, `bcdDevice 2.00`) and an SL-200 speaker. The test used the BlueALSA enumeration fix and required the Realtek `rtl8761bu_fw.bin` and `rtl8761bu_config.bin` files in `/lib/firmware/rtl_bt/`. Adapter firmware is installed separately. Other adapter revisions and automatic reconnection remain unverified. |
 
 Touchpad detection was checked with simulated input data. The 26-locale selector and Hebrew layout were checked in Edge. The new packages and the physical USB drive import still need installation and import tests on U1.
 
@@ -83,6 +83,8 @@ Radio preserves the stream sample rate and channel count. Print chimes use 48 kH
 ## Community contribution
 
 Thanks to [ubaccu (Bottega3DLab)](https://github.com/ubaccu) for contributing [English, Italian and Polish web translations](https://github.com/ubaccu/U1-Audio/tree/contrib/multilingual-web), proposing and testing an **Audio shortcut in the Bespok3D Fluidd toolbar**, and testing U1 Audio on their own Snapmaker U1. With the Bespok3D package and a **Wetech WI-61 USB Audio Class adapter**, ubaccu confirmed internet radio playback and automatic chimes for print start, pause and completion. They also confirmed that the toolbar shortcut opened the Audio panel from Fluidd on the same printer.
+
+Thanks again to **ubaccu (Bottega3DLab)** for diagnosing two independent Bluetooth failures, testing the BlueALSA ObjectManager fix, identifying the missing Realtek firmware for their TP-Link UB500, and confirming pairing and playback with an SL-200 speaker on their own U1. Their technical report also documented how a Bespok3D update removed the Fluidd toolbar script references and how restoring those references brought the shortcuts back.
 
 We integrated the translations into the development version and extended them to USB sound import and connected-device labels. We also built on the shortcut idea with one shared add-on for local and Bespok3D Fluidd, a floating fallback when the toolbar is unavailable, and automatic shortcut restoration when a Fluidd update replaces its web files.
 

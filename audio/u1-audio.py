@@ -29,9 +29,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EVENTS = ('start', 'complete', 'pause', 'error')
 FLUIDD_SHORTCUT_TAG = b'<script defer src="./u1-audio-shortcut.js"></script>'
+FLUIDD_SHORTCUT_SCRIPTS = re.compile(
+    rb"""<script\b[^>]*\s+src\s*=\s*(["'])(?:\./|/)?u1-audio-(?:shortcut|icon)\.js"""
+    rb"""(?:[?#][^"']*)?\1[^>]*>\s*</script\s*>(?:\r?\n)?""", re.I)
 FLUIDD_SHORTCUT = b"""(() => {
   const host = location.hostname;
   if (location.protocol !== 'http:' || !/^([0-9]{1,3}[.]){3}[0-9]{1,3}$/.test(host)) return;
+  if (window.u1AudioShortcutLoaded) return;
+  window.u1AudioShortcutLoaded = true;
   const url = new URL('http://' + host + ':8766/');
   const link = document.createElement('a');
   link.id = 'u1-audio-shortcut';
@@ -63,35 +68,35 @@ FLUIDD_SHORTCUT = b"""(() => {
 
 
 def sync_fluidd_shortcut(root, remove=False):
-    index = root / 'index.html'
-    asset = root / 'u1-audio-shortcut.js'
+    # Bespok3D switches this symlink when installing a new Fluidd package.
+    # Keep temporary files and replacements inside the same generation.
+    target = root.resolve()
+    index = target / 'index.html'
+    asset = target / 'u1-audio-shortcut.js'
     if index.is_symlink() or asset.is_symlink() or not index.is_file():
         return False
     original = index.read_bytes()
     if not remove and not re.search(rb'<title[^>]*>[^<]*fluidd', original, re.I):
         return False
-    if remove:
-        updated = original.replace(FLUIDD_SHORTCUT_TAG + b'\n', b'')
-    elif FLUIDD_SHORTCUT_TAG in original:
-        updated = original
-    else:
-        updated = re.sub(rb'</body\s*>', lambda m: FLUIDD_SHORTCUT_TAG + b'\n' + m[0],
-                         original, count=1, flags=re.I)
-        if updated == original:
+    updated = FLUIDD_SHORTCUT_SCRIPTS.sub(b'', original)
+    if not remove:
+        if not re.search(rb'</body\s*>', updated, re.I):
             return False
+        updated = re.sub(rb'</body\s*>', lambda m: FLUIDD_SHORTCUT_TAG + b'\n' + m[0],
+                         updated, count=1, flags=re.I)
     files = [(index, updated)] if updated != original else []
     if not remove and (not asset.exists() or asset.read_bytes() != FLUIDD_SHORTCUT):
         files.insert(0, (asset, FLUIDD_SHORTCUT))
     for path, content in files:
         metadata = path.stat() if path.exists() else index.stat()
-        fd, temporary = tempfile.mkstemp(prefix='.u1-audio-', dir=root)
+        fd, temporary = tempfile.mkstemp(prefix='.u1-audio-', dir=target)
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(content)
             if hasattr(os, 'chown') and os.geteuid() == 0:
                 os.chown(temporary, metadata.st_uid, metadata.st_gid)
             os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
-            if path == index and index.read_bytes() != original:
+            if root.resolve() != target or (path == index and index.read_bytes() != original):
                 return False
             os.replace(temporary, path)
         finally:

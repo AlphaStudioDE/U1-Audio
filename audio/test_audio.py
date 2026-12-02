@@ -45,6 +45,29 @@ class BlueALSACompatibilityTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AudioTest(unittest.TestCase):
+    def test_fluidd_shortcut_survives_replacement_and_removes_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            index = root / 'index.html'
+            fresh = b'<title>Fluidd</title><body><script src="./u1-pushraker-shortcut.js"></script></body>'
+            index.write_bytes(fresh)
+            self.assertTrue(audio.sync_fluidd_shortcut(root))
+            self.assertEqual(index.read_bytes().count(audio.FLUIDD_SHORTCUT_TAG), 1)
+
+            index.write_bytes(fresh.replace(b'</body>',
+                b"""<script src='/u1-audio-icon.js?v=1'></script>"""
+                + audio.FLUIDD_SHORTCUT_TAG * 2 + b'</body>'))
+            self.assertTrue(audio.sync_fluidd_shortcut(root))
+            patched = index.read_bytes()
+            self.assertEqual(patched.count(audio.FLUIDD_SHORTCUT_TAG), 1)
+            self.assertNotIn(b'u1-audio-icon.js', patched)
+            self.assertIn(b'u1-pushraker-shortcut.js', patched)
+            with patch.object(audio.os, 'replace') as replace:
+                self.assertTrue(audio.sync_fluidd_shortcut(root))
+                replace.assert_not_called()
+            self.assertTrue(audio.sync_fluidd_shortcut(root, remove=True))
+            self.assertEqual(index.read_bytes(), fresh)
+
     def test_catalog_favorite_roundtrip_and_selected_stream(self):
         station = {'id': '1c3e8be2-5b14-4933-bad3-87cbc227cba4',
                    'name': 'Example FM', 'url': 'https://radio.example/stream.mp3', 'codec': 'mp3'}

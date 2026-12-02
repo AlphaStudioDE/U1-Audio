@@ -11,10 +11,10 @@ runs Paxx Extended Firmware.
 
 | Platform | Download | How to start |
 | --- | --- | --- |
-| Windows 64-bit | [Setup .exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-Setup.exe) | Double-click the downloaded file. |
-| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/u1-audio-paxx-setup_0.2.6_amd64.deb) | Install the package and open **U1 Audio – Paxx Setup** from the applications menu. |
-| Linux x86-64, portable | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-Setup-Linux-x86_64.AppImage) | Mark the file executable and open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`. |
-| Linux x86-64, archive | [tar.gz](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-Setup-Linux-x86_64.tar.gz) | Extract the archive and run the included executable. |
+| Windows 64-bit | [Setup .exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-Setup.exe) | Double-click the downloaded file. |
+| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/u1-audio-paxx-setup_0.2.7_amd64.deb) | Install the package and open **U1 Audio – Paxx Setup** from the applications menu. |
+| Linux x86-64, portable | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-Setup-Linux-x86_64.AppImage) | Mark the file executable and open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`. |
+| Linux x86-64, archive | [tar.gz](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-Setup-Linux-x86_64.tar.gz) | Extract the archive and run the included executable. |
 
 Linux builds target desktops with glibc 2.35 or later. They were built and
 tested on Ubuntu 22.04.
@@ -35,6 +35,17 @@ The Windows GUI and local discovery were tested. On Ubuntu 22.04, the
 package and from the AppImage in extraction mode. The published downloads
 were checked by SHA-256. Installation and startup after reboot on a physical
 Paxx printer still need verification. [Successful Linux build and tests](https://github.com/AlphaStudioDE/U1-Audio/actions/runs/46305509899)
+
+## Fluidd shortcut recovery
+
+U1 Audio 0.2.7 checks the active Fluidd directory every 15 seconds and restores one Audio shortcut after Bespok3D switches to a new Fluidd installation. Wait for the next check, then reload Fluidd.
+
+If the shortcut is still missing, use the manual recovery documented by **ubaccu (Bottega3DLab)**. On the printer, resolve the active directory with `readlink -f /home/lava/fluidd` and back up its `index.html`. Check which Audio script is present in that directory. If its script tag is missing, add **one** of the following lines before `</body>`:
+
+- Current U1 Audio, when `u1-audio-shortcut.js` exists: `<script defer src="./u1-audio-shortcut.js"></script>`
+- Older manual installation, when only `u1-audio-icon.js` exists: `<script defer src="./u1-audio-icon.js"></script>`
+
+Keep a single Audio script tag, leave other shortcuts such as Pushraker in place, and reload Fluidd. If neither Audio script exists, restart U1 Audio and check the active directory again before editing.
 
 ## Radio fixes in 0.2.4
 
@@ -90,14 +101,14 @@ We integrated the translations into the development version and extended them to
 
 ## Downloads
 
-- [U1 Audio 0.2.6 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.6)
-- [Windows installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-Setup.exe)
-- [Linux x86-64 installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-Setup-Linux-x86_64.tar.gz)
-- [Linux Debian package (amd64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/u1-audio-paxx-setup_0.2.6_amd64.deb)
-- [Portable Linux AppImage (x86-64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-Setup-Linux-x86_64.AppImage)
+- [U1 Audio 0.2.7 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.7)
+- [Windows installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-Setup.exe)
+- [Linux x86-64 installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-Setup-Linux-x86_64.tar.gz)
+- [Linux Debian package (amd64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/u1-audio-paxx-setup_0.2.7_amd64.deb)
+- [Portable Linux AppImage (x86-64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-Setup-Linux-x86_64.AppImage)
 - [Previous 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
-- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Fluid-U1-Audio-0.2.6-overlay.tar.gz)
-- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/Paxx12-U1-Audio-0.2.6-integracja.zip)
-- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.6/u1-audio-0.2.6.b3)
+- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Fluid-U1-Audio-0.2.7-overlay.tar.gz)
+- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/Paxx12-U1-Audio-0.2.7-integracja.zip)
+- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.2.7/u1-audio-0.2.7.b3)
 - [Previous 0.2.3 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.3)
 - [Previous 0.2.2 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)

@@ -358,6 +358,7 @@ class BluetoothOutput:
     def __init__(self):
         self.lock = threading.Lock()
         self.address = None
+        self.name = None
         self.selection_epoch = 0
         self.daemon = None
 
@@ -430,7 +431,7 @@ class BluetoothOutput:
                 raise ValueError('Speaker must be paired manually')
             path = device['path']
             await self.connect_speaker(bus, call, path, device['paired'])
-            return {'available': True, 'address': address}
+            return {'available': True, 'address': address, 'name': device['name']}
         return {'available': True, 'devices': [
             {key: value for key, value in row.items() if key != 'path'} for row in devices]}
 
@@ -819,7 +820,8 @@ class Audio:
         self.catalog = {'status': 'idle', 'ticket': 0}
         self.catalog_busy = False
 
-    def select_output(self, address):
+    def select_output(self, address, name=None):
+        self.bluetooth.name = name if address else None
         if self.bluetooth.address != address:
             self.bluetooth.address = address
             self.stop_child()
@@ -841,7 +843,7 @@ class Audio:
                 connected = False
             with self.lock:
                 if self.settings['reconnect_address'] == address:
-                    self.select_output(address if connected else None)
+                    self.select_output(address if connected else None, result.get("name") if connected else None)
         finally:
             self.bluetooth.lock.release()
 
@@ -953,6 +955,8 @@ class Audio:
                                     favorites=list(self.favorites),
                                     speaker=self.bluetooth.pcm() is not None, notice=self.notice,
                                     bluetooth_output=self.bluetooth.address,
+                                    bluetooth_name=self.bluetooth.name,
+                                    active_name=self.selected['name'] if self.selected else STATIONS[self.settings['station']][0],
                                     microphones=usb_microphones(), usb_inputs=usb_input_devices(),
                                     usb_import=self.usb_import.snapshot(),
                                     preview_event=self.preview_event if self.process and self.process.poll() is None else '',
@@ -1308,7 +1312,7 @@ class Handler(BaseHTTPRequestHandler):
             with audio.lock:
                 if action == 'pair' and epoch == bluetooth.selection_epoch and result.get('address') == address:
                     audio.save('reconnect_address', address if command.get('enabled') is True else '')
-                    audio.select_output(address)
+                    audio.select_output(address, result.get("name"))
                 result['output'] = bluetooth.address
             return result
         finally:
@@ -1321,52 +1325,136 @@ class Handler(BaseHTTPRequestHandler):
 WEB = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 Audio</title><style>
-body{font:16px system-ui;background:#151c20;color:#f5f7f8;margin:2rem auto;padding:0 1rem;max-width:36rem}
-section{background:#212c32;border-radius:12px;padding:1rem;margin:1rem 0}
-label{display:flex;align-items:center;gap:.65rem;margin:.65rem 0} label span{min-width:8rem}
-button,select,input{font:inherit}button,select{padding:.4rem;background:#293941;color:inherit;border:1px solid #647482;border-radius:6px}
-button{cursor:pointer} h1,h2{margin-top:0}#status{color:#ffbb86}
-nav,form,.result{display:flex;gap:.5rem;flex-wrap:wrap;margin:.65rem 0}
-.result{align-items:center}.result span{flex:1;min-width:9rem}
-input[type=search]{flex:1;min-width:9rem;font:inherit;padding:.35rem}
-[aria-pressed=true]{border-color:#ffbb86}
+:root{color-scheme:dark;--ink:#f3f6f8;--muted:#bdcbd3;--line:#617582;--accent:#ffba79;accent-color:var(--accent)}
+*{box-sizing:border-box}
+body{font:16px/1.5 system-ui,sans-serif;background:#10171c;color:var(--ink);margin:1.5rem auto;padding:0 1rem;max-width:42rem;overflow-wrap:anywhere}
+section,dialog{background:#1b262e;color:var(--ink);border:1px solid #354650;border-radius:16px;padding:1.2rem}
+section{margin:1rem 0}
+dialog{width:min(30rem,94vw);max-height:92dvh;box-shadow:0 16px 64px #0009}
+dialog::backdrop{background:#060b10bf}
+h1,h2{margin:0 0 .8rem;line-height:1.25}h2{font-size:1.2rem;font-weight:650}
+label,nav,form,.result,dialog p:last-of-type{display:flex;align-items:center;gap:.6rem;margin:.7rem 0}
+nav,form,.result,dialog p:last-of-type{flex-wrap:wrap}
+label span{flex:0 1 9rem}label input[type=checkbox]+span{flex:auto}
+button,select,input{font:inherit;min-width:0;max-width:100%}
+button,select,input[type=search]{min-height:44px;padding:.55rem .85rem;color:var(--ink);background:#283943;border:1px solid var(--line);border-radius:9px}
+select,option,input[type=search]{background:#111c23;color:#f5f8fa}
+select,input[type=range],input[type=search]{flex:1}
+input[type=search]{min-width:8rem}
+input::placeholder{color:var(--muted);opacity:1}
+input[type=checkbox]{width:21px;height:21px;margin:0;cursor:pointer}
+button{cursor:pointer;margin-block:.15rem;font-weight:550}
+button:hover:enabled{border-color:var(--accent)}
+button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+#pairBluetooth:enabled,#radio:enabled,#usbOk:enabled,#importSounds:enabled{background:var(--accent);color:#231a11;border-color:var(--accent)}
+button:disabled{background:#253039;color:#acbac4;border-color:#485863;cursor:default;opacity:1}
+:focus-visible{outline:3px solid #83d8ff;outline-offset:3px}
+#status{color:var(--accent)}#bluetoothStatus,#usbStatus,#soundStatus,#usbInputs{color:var(--muted)}
+#bluetoothDialog label:has(select){display:grid;grid-template-columns:minmax(0,1fr);gap:.3rem}
+#bluetoothDevices,progress{width:100%}
+dialog p:last-of-type{margin-bottom:0}
+.result span{flex:1;min-width:9rem}
+@media(max-width:540px){
+ body{margin:.75rem auto;padding:0 .65rem}
+ section,dialog{padding:.9rem}
+ #events .eventRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem .5rem}
+ #events .eventRow label,.result span{grid-column:1/-1}
+ .result:has(span){display:grid;grid-template-columns:auto minmax(0,1fr)}
+ label span{flex-basis:35%}
+}
 #usbCursor{position:fixed;pointer-events:none;z-index:2147483647;width:13px;height:13px;
 border:2px solid white;border-radius:50%;box-shadow:0 0 0 2px #111;transform:translate(-50%,-50%)}
-</style><header style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Audio</h1><select id="language" aria-label="Language"></select></header><p id="status" role="status"></p><p id="usbInputs" hidden></p>
-<section><h2 data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><div id="events"></div>
-<label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"></label></section>
-<section><h2 data-i18n="Moje dźwięki">Moje dźwięki</h2>
-<label for="soundFiles" data-i18n="Pliki WAV i MP3">Pliki WAV i MP3</label>
-<input id="soundFiles" type="file" accept=".wav,.mp3" multiple>
-<button id="importSounds" type="button" data-i18n="Dodaj dźwięki">Dodaj dźwięki</button>
+header #language{flex:0 1 13rem}
+header h1{letter-spacing:-.035em}
+section,dialog{box-shadow:0 4px 18px #0002}
+section h2{font-size:1.16rem}
+section p:empty,nav:empty{display:none}
+#events .eventRow{display:flex;align-items:center;gap:.6rem;margin:.7rem 0;padding-bottom:.5rem;border-bottom:1px solid #34434c}
+#events select{width:100%}
+#events button{min-width:6rem}
+.eventRow label{flex:0 1 9rem;margin:0}
+@media(max-width:540px){#events .eventRow{display:grid}}
+#events+label,section label:has(input[type=range]){margin-bottom:0}
+output{min-width:3.4rem;text-align:end;font-variant-numeric:tabular-nums}
+input[type=range]{height:36px;margin:0}
+.result{padding:.7rem 0;border-top:1px solid #34434c}
+.result button,dialog button{overflow-wrap:anywhere}
+dialog button{flex:1 1 42%}
+dialog label:has(input[type=checkbox]){padding:.75rem 0;cursor:pointer}
+dialog progress{height:1rem}
+#usbStatus,#soundStatus{white-space:pre-line}
+#bluetoothDevices{min-width:0}
+#status{border-inline-start:3px solid var(--accent);padding-inline-start:.75rem}
+@media(min-width:960px){
+ body{max-width:70rem}
+ main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem}
+ section{margin:0 0 1rem}
+ #events .eventRow label{flex-basis:7rem}
+
+}
+
+.output,.player{display:flex;align-items:center;gap:1rem}
+.output{justify-content:space-between;flex-wrap:wrap;margin:1rem 0}
+.output h2{font-size:.95rem;color:var(--muted);margin-bottom:.15rem}
+.output strong,.player strong{font-size:1.3rem}
+#autoState,#playState{color:var(--muted);font-size:.9rem}
+#status:empty{display:none}
+.player{padding:1rem;background:#122029;border-radius:12px;margin-bottom:1rem}
+#playerToggle{width:58px;height:58px;flex:none;border-radius:50%;background:var(--accent);color:#20180f;border:0;display:grid;place-items:center}
+[data-icon]::before{content:"";display:inline-block;width:1.18em;height:1.18em;vertical-align:-.22em;margin-inline-end:.42em;background:currentColor;mask:var(--icon) center/contain no-repeat}
+h2[data-icon]::before{color:var(--accent)}
+#playerToggle::before{margin:0;width:28px;height:28px}
+@media(max-width:540px){.output button{width:100%}.eventRow button{padding-inline:.55rem}}
+[data-icon="speaker"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8 M19 5q7 7 0 14'/%3E%3C/svg%3E")}
+[data-icon="bluetooth"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M6 6l12 11-6 5V2l6 5L6 18'/%3E%3C/svg%3E")}
+[data-icon="usb"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 21V4m-3 3 3-4 3 4M12 16l-6-5V8m6 5 6-4V6M5 8h2m10-2h2M11 20h2'/%3E%3C/svg%3E")}
+[data-icon="plus"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 5v14M5 12h14'/%3E%3C/svg%3E")}
+[data-icon="heart"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 21 3 12C-2 5 7 0 12 7c5-7 14-2 9 5Z'/%3E%3C/svg%3E")}
+[data-icon="search"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6'/%3E%3C/svg%3E")}
+[data-icon="play"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M7 4v16l13-8Z'/%3E%3C/svg%3E")}
+[data-icon="stop"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M5 5h14v14H5Z'/%3E%3C/svg%3E")}
+[data-icon="bell"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0'/%3E%3C/svg%3E")}
+[data-icon="music"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M9 17V6l11-3v12M9 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 15a3 3 0 1 1-6 0 3 3 0 0 1 6 0'/%3E%3C/svg%3E")}
+[data-icon="radio"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M3 8h18v12H3zM4 8l14-6M15 14a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6 11h1'/%3E%3C/svg%3E")}
+</style><header style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Audio</h1><select id="language" aria-label="Language"></select></header>
+<section class="output"><div><h2 data-icon="speaker" data-i18n="Wyjście audio">Audio output</h2>
+<strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
+<main><div><section><h2 data-icon="bell" data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><div id="events"></div>
+<label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section>
+<section><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2>
+<p data-i18n="Pliki WAV i MP3">WAV / MP3</p>
+<input id="soundFiles" type="file" hidden accept=".wav,.mp3" multiple>
+<button id="importSounds" data-icon="plus" type="button" data-i18n="Dodaj dźwięki">Dodaj dźwięki</button>
 <p id="soundStatus" role="status"></p>
-<button id="importUsb" type="button" data-i18n="Importuj z USB">Importuj z USB</button>
-<button id="openBluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button>
-<dialog id="bluetoothDialog"><h2>Bluetooth</h2>
+<button id="importUsb" data-icon="usb" type="button" data-i18n="Importuj z USB">Importuj z USB</button>
+
+<dialog id="bluetoothDialog"><h2 data-icon="bluetooth">Bluetooth</h2>
 <p id="bluetoothStatus" role="status"></p>
 <label><span data-i18n="Głośnik Bluetooth">Głośnik Bluetooth</span><select id="bluetoothDevices"></select></label>
-<label><input type="checkbox" id="autoBluetooth">AutoConnect</label>
-<p><button id="scanBluetooth" data-i18n="Szukaj">Szukaj</button>
-<button id="pairBluetooth" disabled data-i18n="Połącz i użyj">Połącz i użyj</button>
-<button id="usbOutput" data-i18n="Użyj USB">Użyj USB</button>
+<label><input type="checkbox" id="autoBluetooth"><span data-i18n="AutoConnect">AutoConnect</span></label>
+<p><button id="scanBluetooth" data-icon="search" data-i18n="Szukaj">Szukaj</button>
+<button id="pairBluetooth" data-icon="bluetooth" disabled data-i18n="Połącz i użyj">Połącz i użyj</button>
+<button id="usbOutput" data-icon="usb" data-i18n="Użyj USB">Użyj USB</button>
 <button id="closeBluetooth" data-i18n="Zamknij">Zamknij</button></p>
 </dialog>
 <dialog id="usbDialog"><h2 data-i18n="Import z USB">Import z USB</h2>
 <p id="usbStatus" role="status"></p><progress id="usbProgress" max="100"></progress>
 <p><button id="usbCancel" type="button" data-i18n="Anuluj">Anuluj</button><button id="usbOk" type="button" hidden>OK</button></p>
 </dialog></section>
-<section><h2 data-i18n="Radio internetowe">Radio internetowe</h2>
+</div><div><section><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
+<div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
+<div><strong id="nowPlaying"></strong><div id="playState"></div></div></div>
 <label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
 <option value="rns">Radio Nowy Świat</option></select></label>
-<label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"></label>
-<button id="radio">Odtwórz</button><button id="stopRadio" hidden data-i18n="Zatrzymaj radio">Zatrzymaj radio</button>
-<button id="savePreset" aria-pressed="false">Dodaj do ulubionych</button></section>
-<section><h2>Radio Browser</h2>
+<label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"><output for="radio_volume"></output></label>
+<button id="radio" hidden data-icon="play">Odtwórz</button>
+<button id="savePreset" data-icon="heart" aria-pressed="false">Dodaj do ulubionych</button></section>
+<section><h2 data-icon="search">Radio Browser</h2>
 <form id="search"><input id="query" type="search" maxlength="64" required data-i18n-placeholder="Nazwa stacji" aria-label="Nazwa stacji" placeholder="Nazwa stacji">
 <button data-i18n="Szukaj">Szukaj</button></form>
-<nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-i18n="Ulubione">Ulubione</button></nav>
+<nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-icon="heart" data-i18n="Ulubione">Ulubione</button></nav>
 <p id="catalogStatus" role="status"></p><div id="results"></div>
-<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section>
+<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section></div></main>
 <script>
 const el=id=>document.getElementById(id);
 // Keep translations local to the web UI; API identifiers remain unchanged.
@@ -1374,6 +1462,8 @@ const el=id=>document.getElementById(id);
 const languageNames={"cs-CZ": "Čeština", "da-DK": "Dansk", "de-DE": "Deutsch", "el-GR": "Ελληνικά", "en-GB": "English", "es-ES": "Español", "fi-FI": "Suomi", "fr-FR": "Français", "he-IL": "עברית", "hu-HU": "Magyar", "id-ID": "Bahasa Indonesia", "it-IT": "Italiano", "nb-NO": "Norsk bokmål", "nl-NL": "Nederlands", "pl-PL": "Polski", "pt-BR": "Português (Brasil)", "pt-PT": "Português (Portugal)", "ro-RO": "Română", "ru-RU": "Русский", "sk-SK": "Slovenčina", "sv-SE": "Svenska", "tr-TR": "Türkçe", "uk-UA": "Українська", "vi-VN": "Tiếng Việt", "zh-CN": "简体中文", "zh-TW": "繁體中文"};
 const translations={
   "cs-CZ": {
+    "Wyjście audio": "Zvukový výstup",
+    "AutoConnect": "Automaticky připojit",
     "Szukanie plików WAV i MP3…": "Hledání souborů WAV a MP3…",
     "Anulowanie…": "Rušení…",
     "Nie wykryto pendrive’a.": "USB disk nebyl rozpoznán.",
@@ -1449,6 +1539,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Přepněte reproduktor do režimu párování a vyhledejte jej."
   },
   "da-DK": {
+    "Wyjście audio": "Lydudgang",
+    "AutoConnect": "Forbind automatisk",
     "Szukanie plików WAV i MP3…": "Leder efter WAV- og MP3-filer...",
     "Anulowanie…": "Annullerer...",
     "Nie wykryto pendrive’a.": "USB-drev ikke fundet.",
@@ -1524,6 +1616,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Sæt højttaleren i parringstilstand, og søg efter den."
   },
   "de-DE": {
+    "Wyjście audio": "Audioausgabe",
+    "AutoConnect": "Automatisch verbinden",
     "Szukanie plików WAV i MP3…": "Auf der Suche nach WAV- und MP3-Dateien…",
     "Anulowanie…": "Stornieren…",
     "Nie wykryto pendrive’a.": "USB-Laufwerk nicht erkannt.",
@@ -1599,6 +1693,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Versetzen Sie den Lautsprecher in den Pairing-Modus und suchen Sie danach."
   },
   "el-GR": {
+    "Wyjście audio": "Έξοδος ήχου",
+    "AutoConnect": "Αυτόματη σύνδεση",
     "Szukanie plików WAV i MP3…": "Αναζήτηση αρχείων WAV και MP3…",
     "Anulowanie…": "Ακύρωση…",
     "Nie wykryto pendrive’a.": "Δεν εντοπίστηκε μονάδα USB.",
@@ -1674,6 +1770,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Θέστε το ηχείο σε λειτουργία σύζευξης και αναζητήστε το."
   },
   "en-GB": {
+    "Wyjście audio": "Audio output",
+    "AutoConnect": "AutoConnect",
     "Szukanie plików WAV i MP3…": "Looking for WAV and MP3 files…",
     "Anulowanie…": "Cancelling…",
     "Nie wykryto pendrive’a.": "USB drive not detected.",
@@ -1749,6 +1847,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Put the speaker in pairing mode and search for it."
   },
   "es-ES": {
+    "Wyjście audio": "Salida de audio",
+    "AutoConnect": "Conectar automáticamente",
     "Szukanie plików WAV i MP3…": "Buscando archivos WAV y MP3...",
     "Anulowanie…": "Cancelando…",
     "Nie wykryto pendrive’a.": "Unidad USB no detectada.",
@@ -1824,6 +1924,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Pon el altavoz en modo de emparejamiento y búscalo."
   },
   "fi-FI": {
+    "Wyjście audio": "Äänilähtö",
+    "AutoConnect": "Yhdistä automaattisesti",
     "Szukanie plików WAV i MP3…": "Etsitään WAV- ja MP3-tiedostoja…",
     "Anulowanie…": "Peruutetaan…",
     "Nie wykryto pendrive’a.": "USB-asemaa ei havaittu.",
@@ -1899,6 +2001,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Aseta kaiutin pariliitostilaan ja etsi se."
   },
   "fr-FR": {
+    "Wyjście audio": "Sortie audio",
+    "AutoConnect": "Connexion automatique",
     "Szukanie plików WAV i MP3…": "Vous recherchez des fichiers WAV et MP3…",
     "Anulowanie…": "Annulation…",
     "Nie wykryto pendrive’a.": "Clé USB non détectée.",
@@ -1974,6 +2078,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Mettez l'enceinte en mode d'appairage et recherchez-la."
   },
   "he-IL": {
+    "Wyjście audio": "פלט שמע",
+    "AutoConnect": "חיבור אוטומטי",
     "Szukanie plików WAV i MP3…": "מחפש קבצי WAV ו-MP3...",
     "Anulowanie…": "מבטל...",
     "Nie wykryto pendrive’a.": "כונן USB לא זוהה.",
@@ -2049,6 +2155,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "הכניסו את הרמקול למצב צימוד וחפשו אותו."
   },
   "hu-HU": {
+    "Wyjście audio": "Hangkimenet",
+    "AutoConnect": "Automatikus csatlakozás",
     "Szukanie plików WAV i MP3…": "WAV és MP3 fájlok keresése…",
     "Anulowanie…": "Lemondás…",
     "Nie wykryto pendrive’a.": "USB-meghajtó nem észlelhető.",
@@ -2124,6 +2232,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Állítsa a hangszórót párosítási módba, és keresse meg."
   },
   "id-ID": {
+    "Wyjście audio": "Keluaran audio",
+    "AutoConnect": "Hubungkan otomatis",
     "Szukanie plików WAV i MP3…": "Mencari file WAV dan MP3…",
     "Anulowanie…": "Membatalkan…",
     "Nie wykryto pendrive’a.": "Drive USB tidak terdeteksi.",
@@ -2199,6 +2309,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Letakkan speaker dalam mode berpasangan dan cari."
   },
   "it-IT": {
+    "Wyjście audio": "Uscita audio",
+    "AutoConnect": "Connessione automatica",
     "Szukanie plików WAV i MP3…": "Ricerca di file WAV e MP3…",
     "Anulowanie…": "Annullamento…",
     "Nie wykryto pendrive’a.": "Chiavetta USB non rilevata.",
@@ -2274,6 +2386,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Attiva la modalità di associazione e cerca l’altoparlante."
   },
   "nb-NO": {
+    "Wyjście audio": "Lydutgang",
+    "AutoConnect": "Koble til automatisk",
     "Szukanie plików WAV i MP3…": "Ser etter WAV- og MP3-filer...",
     "Anulowanie…": "Avbryter …",
     "Nie wykryto pendrive’a.": "USB-stasjon ble ikke oppdaget.",
@@ -2349,6 +2463,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Sett høyttaleren i sammenkoblingsmodus og søk etter den."
   },
   "nl-NL": {
+    "Wyjście audio": "Audio-uitgang",
+    "AutoConnect": "Automatisch verbinden",
     "Szukanie plików WAV i MP3…": "Op zoek naar WAV- en MP3-bestanden…",
     "Anulowanie…": "Annuleren…",
     "Nie wykryto pendrive’a.": "USB-station niet gedetecteerd.",
@@ -2424,6 +2540,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Zet de speaker in de koppelmodus en zoek ernaar."
   },
   "pl-PL": {
+    "Wyjście audio": "Wyjście audio",
+    "AutoConnect": "Łącz automatycznie",
     "Szukanie plików WAV i MP3…": "Szukanie plików WAV i MP3…",
     "Anulowanie…": "Anulowanie…",
     "Nie wykryto pendrive’a.": "Nie wykryto pendrive’a.",
@@ -2499,6 +2617,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Włącz tryb parowania głośnika i wyszukaj go."
   },
   "pt-BR": {
+    "Wyjście audio": "Saída de áudio",
+    "AutoConnect": "Conectar automaticamente",
     "Szukanie plików WAV i MP3…": "Procurando por arquivos WAV e MP3…",
     "Anulowanie…": "Cancelando…",
     "Nie wykryto pendrive’a.": "Unidade USB não detectada.",
@@ -2574,6 +2694,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o alto-falante no modo de emparelhamento e procure-o."
   },
   "pt-PT": {
+    "Wyjście audio": "Saída de áudio",
+    "AutoConnect": "Ligar automaticamente",
     "Szukanie plików WAV i MP3…": "Procurando ficheiros WAV e MP3…",
     "Anulowanie…": "Cancelando…",
     "Nie wykryto pendrive’a.": "Unidade USB não detetada.",
@@ -2649,6 +2771,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o altifalante no modo de emparelhamento e procure-o."
   },
   "ro-RO": {
+    "Wyjście audio": "Ieșire audio",
+    "AutoConnect": "Conectare automată",
     "Szukanie plików WAV i MP3…": "Se caută fișiere WAV și MP3...",
     "Anulowanie…": "Se anulează…",
     "Nie wykryto pendrive’a.": "Unitatea USB nu a fost detectată.",
@@ -2724,6 +2848,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Puneți difuzorul în modul de asociere și căutați-l."
   },
   "ru-RU": {
+    "Wyjście audio": "Аудиовыход",
+    "AutoConnect": "Автоподключение",
     "Szukanie plików WAV i MP3…": "Ищем файлы WAV и MP3…",
     "Anulowanie…": "Отмена…",
     "Nie wykryto pendrive’a.": "USB-накопитель не обнаружен.",
@@ -2799,6 +2925,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Переведите динамик в режим сопряжения и найдите его."
   },
   "sk-SK": {
+    "Wyjście audio": "Zvukový výstup",
+    "AutoConnect": "Pripojiť automaticky",
     "Szukanie plików WAV i MP3…": "Hľadajú sa súbory WAV a MP3...",
     "Anulowanie…": "Prebieha rušenie…",
     "Nie wykryto pendrive’a.": "USB disk nebol rozpoznaný.",
@@ -2874,6 +3002,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Prepnite reproduktor do režimu párovania a vyhľadajte ho."
   },
   "sv-SE": {
+    "Wyjście audio": "Ljudutgång",
+    "AutoConnect": "Anslut automatiskt",
     "Szukanie plików WAV i MP3…": "Letar efter WAV- och MP3-filer...",
     "Anulowanie…": "Avbryter...",
     "Nie wykryto pendrive’a.": "USB-enhet upptäcktes inte.",
@@ -2949,6 +3079,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Sätt högtalaren i parningsläge och sök efter den."
   },
   "tr-TR": {
+    "Wyjście audio": "Ses çıkışı",
+    "AutoConnect": "Otomatik bağlan",
     "Szukanie plików WAV i MP3…": "WAV ve MP3 dosyaları aranıyor…",
     "Anulowanie…": "İptal ediliyor…",
     "Nie wykryto pendrive’a.": "USB sürücüsü algılanmadı.",
@@ -3024,6 +3156,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Hoparlörü eşleştirme moduna getirin ve arayın."
   },
   "uk-UA": {
+    "Wyjście audio": "Аудіовихід",
+    "AutoConnect": "Автопідключення",
     "Szukanie plików WAV i MP3…": "Пошук файлів WAV і MP3…",
     "Anulowanie…": "Скасування…",
     "Nie wykryto pendrive’a.": "USB-накопичувач не виявлено.",
@@ -3099,6 +3233,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Переведіть динамік у режим сполучення та знайдіть його."
   },
   "vi-VN": {
+    "Wyjście audio": "Đầu ra âm thanh",
+    "AutoConnect": "Tự động kết nối",
     "Szukanie plików WAV i MP3…": "Đang tìm kiếm các tập tin WAV và MP3…",
     "Anulowanie…": "Đang hủy…",
     "Nie wykryto pendrive’a.": "Ổ USB không được phát hiện.",
@@ -3174,6 +3310,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Đặt loa ở chế độ ghép nối và tìm kiếm nó."
   },
   "zh-CN": {
+    "Wyjście audio": "音频输出",
+    "AutoConnect": "自动连接",
     "Szukanie plików WAV i MP3…": "正在寻找 WAV 和 MP3 文件...",
     "Anulowanie…": "取消…",
     "Nie wykryto pendrive’a.": "未检测到 USB 驱动器。",
@@ -3249,6 +3387,8 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "将扬声器置于配对模式并搜索它。"
   },
   "zh-TW": {
+    "Wyjście audio": "音訊輸出",
+    "AutoConnect": "自動連線",
     "Szukanie plików WAV i MP3…": "正在尋找 WAV 和 MP3 檔案...",
     "Anulowanie…": "取消…",
     "Nie wykryto pendrive’a.": "未偵測到 USB 隨身碟。",
@@ -3338,9 +3478,22 @@ function resolveLocale(preference){
 let language=(navigator.languages??[navigator.language]).map(resolveLocale).find(Boolean)??'en-GB';
 try{const saved=localStorage.getItem('u1-audio-language');if(saved)language=resolveLocale(saved)??language;}catch{}
 const t=key=>translations[language]?.[key]??translations['en-GB'][key]??key;
+let uploadStatus=null;
+function renderUpload(){
+  if(!uploadStatus)return;
+  const {file,added,duplicates,errors}=uploadStatus;
+  if(file){
+    el('soundStatus').textContent=t('Dodaj dźwięki')+' · '+file;
+    return;
+  }
+  const summary=t('Dodano')+': '+added+' · '+t('duplikaty')+': '+duplicates+' · '+t('błędy')+': '+errors.length;
+  el('soundStatus').textContent=[summary,...errors.map(name=>t('Błąd importu')+' · '+name)].join('\\n');
+}
 const messageKeys={};
 function message(id,key){messageKeys[id]=key;el(id).textContent=t(key);}
 function applyLanguage(){
+  renderUpload();
+  for(const row of rows)if(row.country)row.button.textContent=countryName(row.country);
   document.documentElement.lang=language;
   document.documentElement.dir=language==='he-IL'?'rtl':'ltr';
   el('language').value=language;
@@ -3469,13 +3622,17 @@ function render(next,changed){
     el('station').replaceChildren(...next.stations.map(s=>new Option(s.name,s.id)));
     el('station').value=next.station;
   }
-  el('stopRadio').hidden=!next.radio;
+
   state=next;
   renderUsb(next.usb_import);
   for(const key of [...Object.keys(events),'volume','radio_volume'])
     if(document.activeElement!==el(key)||changed===key)el(key).value=next[key];
+  for(const key of ["volume","radio_volume"])el(key).oninput();
   for(const [key,button] of Object.entries(previews))
-    button.textContent=next.preview_event===key?t('Stop'):t('Odsłuch');
+    {
+      button.dataset.icon=next.preview_event===key?'stop':'speaker';
+      button.textContent=next.preview_event===key?t('Stop'):t('Odsłuch');
+    }
   if(!el('station').value)el('station').value=next.station;
   updatePreset();
   const inputs=next.usb_inputs??[];
@@ -3484,15 +3641,22 @@ function render(next,changed){
   const inputKinds={keyboard:'Klawiatura',touchpad:'Touchpad',joystick:'Kontroler',pointer:'Wskaźnik'};
   el('usbInputs').hidden=!inputs.length;
   el('usbInputs').textContent=inputs.map(input=>t(inputKinds[input.kind])+': '+input.name).join(' · ');
-  message('status',!next.speaker?'Brak głośnika USB Audio Class. Podłącz głośnik do U1.':
-    next.notice==='playback_error'?'Błąd odtwarzania':
-    next.playing==='radio'?'Radio gra':next.radio?'Łączenie ze stacją…':
-    next.bluetooth_output?'Wybrano Bluetooth.':'Głośnik USB gotowy');
+  message('status',next.notice==='playback_error'&&!next.radio?'Błąd odtwarzania':'');
   updateRows();
 }
 function updatePreset(){
   if(!state)return;
   const id=el('station').value;
+  const station=el('station').selectedOptions[0]?.textContent??'';
+  el('outputName').textContent=state.bluetooth_output?'Bluetooth · '+(state.bluetooth_name||state.bluetooth_output):
+    state.speaker?'USB Audio':t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.');
+  el('autoState').textContent=t('AutoConnect')+' · '+(state.reconnect_address?'✓':'— '+t('Wyłączony'));
+  el('nowPlaying').textContent=state.radio?state.active_name||station:station;
+  el('playState').textContent=state.radio?t(state.notice==='playback_error'?'Błąd odtwarzania':
+    state.playing==='radio'?'Radio gra':'Łączenie ze stacją…'):'';
+  el('playerToggle').dataset.icon=state.radio?'stop':'play';
+  el('playerToggle').setAttribute('aria-label',t(state.radio?'Zatrzymaj radio':'Odtwórz'));
+  el('radio').hidden=!state.radio||state.active_station===id;
   el('radio').textContent=state.radio&&state.active_station===id?t('Stop'):t('Odtwórz');
   const saved=state.favorites.includes(id);
   el('savePreset').setAttribute('aria-pressed',saved);
@@ -3514,11 +3678,17 @@ function favorite(id){
 function updateRows(){
   for(const row of rows){
     if(!state||!row.play)continue;
+    row.play.dataset.icon=state.radio&&state.active_station===row.id?'stop':'play';
+    row.save.dataset.icon='heart';
     row.play.textContent=state.radio&&state.active_station===row.id?t('Stop'):t('Graj');
     const saved=state.favorites.includes(row.id);
     row.save.textContent=saved?t('Usuń z ulubionych'):t('Dodaj do ulubionych');
     row.save.setAttribute('aria-pressed',saved);
   }
+}
+function countryName(item){
+  if(!/^[A-Za-z]{2}$/.test(item.id)||!Intl.DisplayNames)return item.name;
+  return new Intl.DisplayNames([language],{type:'region',fallback:'none'}).of(item.id.toUpperCase())||item.name;
 }
 function results(items,mode){
   rows=items.map(item=>{
@@ -3526,9 +3696,9 @@ function results(items,mode){
     line.className='result';name.textContent=item.name;
     if(mode==='countries'){
       const select=document.createElement('button');
-      select.textContent=item.name;select.onclick=()=>load('country',item.id);
+      select.textContent=countryName(item);select.onclick=()=>load('country',item.id);
       line.append(select);
-      return {line};
+      return {line,country:item,button:select};
     }
     const play=document.createElement('button'), save=document.createElement('button');
     play.onclick=()=>playback(item.id);save.onclick=()=>favorite(item.id);
@@ -3570,18 +3740,28 @@ async function load(mode,query='',offset=0){
   }
 }
 for(const [key,name] of Object.entries(events)){
-  const row=document.createElement('label'), title=document.createElement('span'),
+  const row=document.createElement('div'), title=document.createElement('label'),
     select=document.createElement('select'), preview=document.createElement('button');
+  row.className="eventRow";title.htmlFor=key;
   title.textContent=t(name);select.id=key;select.setAttribute('aria-label',t(name));
   for(const [value,text] of Object.entries(options))select.add(new Option(t(text),value));
   select.onchange=()=>set(key,select.value);
+  preview.dataset.icon='speaker';
   previews[key]=preview;preview.textContent=t('Odsłuch');preview.onclick=()=>send({action:'preview',event:key});
   row.append(title,select,preview);el('events').append(row);
 }
-for(const key of ['volume','radio_volume'])el(key).onchange=()=>set(key,Number(el(key).value));
+for(const key of ['volume','radio_volume']){
+  const slider=el(key);
+  slider.oninput=()=>slider.nextElementSibling.value=slider.value+'%';
+  slider.onchange=()=>set(key,Number(slider.value));
+  slider.oninput();
+}
 el('station').onchange=updatePreset;
+el('playerToggle').onclick=()=>{
+  if(state?.radio)send({action:'radio',enabled:false});
+  else playback(el('station').value);
+};
 el('radio').onclick=()=>playback(el('station').value);
-el('stopRadio').onclick=()=>send({action:'radio',enabled:false});
 el('savePreset').onclick=()=>favorite(el('station').value);
 el('search').onsubmit=e=>{e.preventDefault();const q=el('query').value.trim();if(q)load('search',q);};
 el('countries').onclick=()=>load('countries');
@@ -3604,13 +3784,13 @@ function renderUsb(job){
     job.status==='no_usb'?t("Nie wykryto pendrive’a."):
     job.status==='error'?t("Odczyt pendrive’a nie powiódł się.")+' '+summary:
     job.status==='cancelled'?t("Anulowano.")+' '+summary:
-    (job.total?summary:t("Brak plików WAV i MP3 w katalogu głównym."))+' Można wyjąć pendrive.';
+    (job.total?summary:t("Brak plików WAV i MP3 w katalogu głównym."))+' '+t('Można wyjąć pendrive.');
 }
 el('importUsb').onclick=async()=>{
   try{
     const next=await request('/command',{action:'usb_import_start'});
     el('usbDialog').showModal();renderUsb(next.usb_import);
-  }catch{el('soundStatus').textContent=t("Nie można uruchomić importu USB.");}
+  }catch{uploadStatus=null;message('soundStatus','Nie można uruchomić importu USB.');}
 };
 el('usbDialog').oncancel=event=>event.preventDefault();
 el('usbCancel').onclick=()=>send({action:'usb_import_cancel'});
@@ -3629,30 +3809,32 @@ async function refreshSounds(){
     select.value=current;
   }
 }
-el('importSounds').onclick=async()=>{
+el('importSounds').onclick=()=>el('soundFiles').click();
+el('soundFiles').onchange=async()=>{
   const files=Array.from(el('soundFiles').files);
   if(!files.length)return;
   el('importSounds').disabled=true;
-  let added=0,duplicates=0;
-  const errors=[];
+  delete messageKeys.soundStatus;
+  uploadStatus={file:'',added:0,duplicates:0,errors:[]};
   try{
     for(const file of files){
-      el('soundStatus').textContent='Import: '+file.name;
+      uploadStatus.file=file.name;
+      renderUpload();
       try{
         const response=await fetch('/sounds',{method:'POST',headers:{
           'Content-Type':'application/octet-stream','X-U1-Audio-Filename':encodeURIComponent(file.name)
         },body:file});
         const result=await response.json();
         if(!response.ok)throw Error(result.error||t("Błąd importu"));
-        if(result.duplicate)duplicates++;else added++;
-      }catch(error){errors.push(file.name+' – '+error.message);}
+        if(result.duplicate)uploadStatus.duplicates++;else uploadStatus.added++;
+      }catch{uploadStatus.errors.push(file.name);}
     }
     el('soundFiles').value='';
     await refreshSounds();
-  }catch(error){errors.push(error.message);}
+  }catch{message('status','Usługa audio nie odpowiada lub odrzuciła polecenie.');}
   finally{
-    el('soundStatus').textContent=t("Dodano")+': '+added+', '+t("duplikaty")+': '+duplicates+'.'+
-      (errors.length?' '+errors.join(' | '):'');
+    uploadStatus.file='';
+    renderUpload();
     el('importSounds').disabled=false;
   }
 };

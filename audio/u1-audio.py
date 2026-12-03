@@ -326,6 +326,31 @@ def usb_pcm(root=Path('/proc/asound')):
     return next(usb_pcm_devices('p', root), None)
 
 
+def recover_ub500(usb=Path('/sys/bus/usb'), firmware=Path('/lib/firmware/rtl_bt')):
+    driver = usb / 'drivers/btusb'
+    for device in (usb / 'devices').glob('*-*'):
+        if not (device / 'idVendor').is_file():
+            continue
+        if ((device / 'idVendor').read_text().strip(), (device / 'idProduct').read_text().strip()) != ('2357', '0604'):
+            continue
+        interface = device.name + ':1.0'
+        if not (driver / interface).exists():
+            continue
+        if not all((firmware / name).is_file() for name in ('rtl8761bu_fw.bin', 'rtl8761bu_config.bin')):
+            logging.warning('UB500 requires RTL8761BU firmware in %s', firmware)
+            continue
+        # Early firmware failure can leave an HCI node without a usable controller.
+        controllers = (driver / interface / 'bluetooth').glob('hci*/address')
+        if any(path.read_text().strip() not in ('', '00:00:00:00:00:00') for path in controllers):
+            continue
+        (driver / 'unbind').write_text(interface)
+        try:
+            time.sleep(2)
+        finally:
+            (driver / 'bind').write_text(interface)
+        logging.info('Requested UB500 firmware reload for %s', interface)
+
+
 class BluetoothOutput:
     SINK = '0000110b-0000-1000-8000-00805f9b34fb'
     ADDRESS = r'[0-9A-F]{2}(?::[0-9A-F]{2}){5}'
@@ -333,6 +358,7 @@ class BluetoothOutput:
     def __init__(self):
         self.lock = threading.Lock()
         self.address = None
+        self.selection_epoch = 0
         self.daemon = None
 
     def pcm(self):
@@ -368,10 +394,17 @@ class BluetoothOutput:
         adapter = next((path for path, interfaces in sorted(managed.items()) if adapter_if in interfaces), None)
         if not adapter:
             return {'available': False, 'devices': []}
-        if action == 'scan':
+        if action == 'reconnect':
+            for path, interfaces in managed.items():
+                props = interfaces.get(device_if, {})
+                if props.get('Address') and props['Address'].value == address and props.get('Paired') and props['Paired'].value:
+                    adapter = path.rsplit('/', 1)[0]
+                    break
+        if action in ('scan', 'reconnect'):
             if not managed[adapter][adapter_if]['Powered'].value:
                 await call(adapter, 'org.freedesktop.DBus.Properties', 'Set', 'ssv',
                            [adapter_if, 'Powered', variant('b', True)])
+        if action == 'scan':
             await call(adapter, adapter_if, 'SetDiscoveryFilter', 'a{sv}',
                        [{'Transport': variant('s', 'bredr')}])
             await call(adapter, adapter_if, 'StartDiscovery')
@@ -389,10 +422,12 @@ class BluetoothOutput:
                     and (audio_class or self.SINK in props.get('UUIDs', []))):
                 devices.append(dict(path=path, address=mac, name=props.get('Alias', mac),
                                     paired=props.get('Paired', False), connected=props.get('Connected', False)))
-        if action == 'pair':
+        if action in ('pair', 'reconnect'):
             device = next((row for row in devices if row['address'] == address), None)
             if device is None:
                 raise ValueError('Bluetooth speaker not found')
+            if action == 'reconnect' and not device['paired']:
+                raise ValueError('Speaker must be paired manually')
             path = device['path']
             await self.connect_speaker(bus, call, path, device['paired'])
             return {'available': True, 'address': address}
@@ -450,23 +485,23 @@ class BluetoothOutput:
             else:
                 raise OSError('BlueALSA did not start')
         agent_path = '/org/u1_audio/PairingAgent'
-        bus.export(agent_path, Agent('org.bluez.Agent1'))
-        await call('/org/bluez', 'org.bluez.AgentManager1', 'RegisterAgent', 'os',
-                   [agent_path, 'NoInputNoOutput'])
         if not paired:
+            bus.export(agent_path, Agent('org.bluez.Agent1'))
+            await call('/org/bluez', 'org.bluez.AgentManager1', 'RegisterAgent', 'os',
+                       [agent_path, 'NoInputNoOutput'])
             await call(path, 'org.bluez.Device1', 'Pair')
         for attempt in range(12):
-            if attempt == 0:
-                try:
-                    await call(path, 'org.bluez.Device1', 'ConnectProfile', 's', [wanted])
-                except ValueError:
-                    pass
             streams = await self.bluealsa_streams(call)
             for props in streams.values():
                 if (props.get('Device') and props['Device'].value == path
                         and props.get('Mode') and props['Mode'].value == 'sink'
                         and props.get('Transport') and props['Transport'].value == 'A2DP-source'):
                     return
+            if attempt == 0:
+                try:
+                    await call(path, 'org.bluez.Device1', 'ConnectProfile', 's', [wanted])
+                except ValueError:
+                    pass
             await asyncio.sleep(.25)
         raise OSError('Bluetooth speaker did not expose an A2DP playback stream')
 
@@ -750,7 +785,7 @@ class Audio:
         self.usb_import = UsbImport(self.sounds)
         self.bluetooth = BluetoothOutput()
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.settings = dict(DEFAULTS, volume=55, radio_volume=35, station='357')
+        self.settings = dict(DEFAULTS, volume=55, radio_volume=35, station='357', reconnect_address='')
         self.favorites = {}
         try:
             saved = json.loads((data / 'settings.json').read_text())
@@ -784,7 +819,40 @@ class Audio:
         self.catalog = {'status': 'idle', 'ticket': 0}
         self.catalog_busy = False
 
+    def select_output(self, address):
+        if self.bluetooth.address != address:
+            self.bluetooth.address = address
+            self.stop_child()
+            self.retry_at = 0
+
+    def reconnect_once(self):
+        if not self.bluetooth.lock.acquire(blocking=False):
+            return
+        try:
+            with self.lock:
+                address = self.settings['reconnect_address']
+            if not address:
+                return
+            try:
+                result = asyncio.run(asyncio.wait_for(self.bluetooth.operate('reconnect', address), 40))
+                connected = result.get('address') == address
+            except Exception as exc:
+                logging.debug('Bluetooth reconnect pending: %s', exc)
+                connected = False
+            with self.lock:
+                if self.settings['reconnect_address'] == address:
+                    self.select_output(address if connected else None)
+        finally:
+            self.bluetooth.lock.release()
+
+    def reconnect_loop(self, stop):
+        while not stop.is_set():
+            self.reconnect_once()
+            stop.wait(15)
+
     def valid(self, key, value):
+        if key == 'reconnect_address':
+            return isinstance(value, str) and (not value or bool(re.fullmatch(self.bluetooth.ADDRESS, value)))
         if key in EVENTS:
             return isinstance(value, str) and (value == 'off' or value in MELODIES or self.sounds.entry(value) is not None)
         if key == 'station':
@@ -950,6 +1018,8 @@ class Audio:
         elif action == 'set' and isinstance(command.get('key'), str):
             if command['key'] == 'station' and self.valid('station', command.get('value')):
                 self.selected = None
+            if command['key'] == 'reconnect_address':
+                raise ValueError('Use the Bluetooth panel')
             self.save(command['key'], command.get('value'))
         elif action == 'preview' and command.get('event') in EVENTS:
             event = command['event']
@@ -1216,19 +1286,29 @@ class Handler(BaseHTTPRequestHandler):
         audio = self.server.audio
         bluetooth = audio.bluetooth
         action, address = command.get('action'), command.get('address')
-        if action not in ('scan', 'pair', 'usb'):
+        if action in ('usb', 'auto'):
+            with audio.lock:
+                target = bluetooth.address if action == 'auto' and command.get('enabled') is True else ''
+                if action == 'auto' and command.get('enabled') is True and not target:
+                    raise ValueError('Connect a speaker first')
+                audio.save('reconnect_address', target)
+                bluetooth.selection_epoch += 1
+                if action == 'usb':
+                    audio.select_output(None)
+                return {'output': bluetooth.address}
+        if action not in ('scan', 'pair'):
             raise ValueError('Invalid Bluetooth command')
         if action == 'pair' and (not isinstance(address, str) or not re.fullmatch(bluetooth.ADDRESS, address)):
             raise ValueError('Invalid Bluetooth address')
         if not bluetooth.lock.acquire(blocking=False):
             raise ValueError('Bluetooth is busy')
         try:
-            result = {} if action == 'usb' else asyncio.run(bluetooth.operate(action, address))
+            epoch = bluetooth.selection_epoch
+            result = asyncio.run(bluetooth.operate(action, address))
             with audio.lock:
-                if action == 'usb' or (action == 'pair' and result.get('address') == address):
-                    bluetooth.address = address if action == 'pair' else None
-                    audio.stop_child()
-                    audio.retry_at = 0
+                if action == 'pair' and epoch == bluetooth.selection_epoch and result.get('address') == address:
+                    audio.save('reconnect_address', address if command.get('enabled') is True else '')
+                    audio.select_output(address)
                 result['output'] = bluetooth.address
             return result
         finally:
@@ -1265,6 +1345,7 @@ border:2px solid white;border-radius:50%;box-shadow:0 0 0 2px #111;transform:tra
 <dialog id="bluetoothDialog"><h2>Bluetooth</h2>
 <p id="bluetoothStatus" role="status"></p>
 <label><span data-i18n="Głośnik Bluetooth">Głośnik Bluetooth</span><select id="bluetoothDevices"></select></label>
+<label><input type="checkbox" id="autoBluetooth">AutoConnect</label>
 <p><button id="scanBluetooth" data-i18n="Szukaj">Szukaj</button>
 <button id="pairBluetooth" disabled data-i18n="Połącz i użyj">Połącz i użyj</button>
 <button id="usbOutput" data-i18n="Użyj USB">Użyj USB</button>
@@ -3581,29 +3662,35 @@ async function bluetoothCommand(action,address){
   if(bluetoothBusy)return;
   bluetoothBusy=true;
   const list=el('bluetoothDevices');
-  for(const id of ['scanBluetooth','pairBluetooth','usbOutput'])el(id).disabled=true;
+  for(const id of ['scanBluetooth','pairBluetooth','usbOutput','autoBluetooth'])el(id).disabled=true;
   message('bluetoothStatus',action==='scan'?'Szukanie głośników Bluetooth…':'Łączenie…');
   try{
-    const result=await request('/bluetooth',{action,address});
+    const result=await request('/bluetooth',{action,address,enabled:el('autoBluetooth').checked});
     if(action==='scan'){
       list.replaceChildren(...result.devices.map(device=>new Option(device.name+' · '+device.address,device.address)));
       message('bluetoothStatus',!result.available?'Brak adaptera Bluetooth USB.':
         result.devices.length?'Wybierz głośnik.':'Nie znaleziono głośnika. Włącz tryb parowania.');
     }else{
       message('bluetoothStatus',result.output?'Wybrano Bluetooth.':action==='usb'?'Wybrano USB.':'Brak adaptera Bluetooth USB.');
-      refresh();
+      if(action==='usb')el('autoBluetooth').checked=false;
+      await refresh();
     }
   }catch{
+    el('autoBluetooth').checked=!!state?.reconnect_address;
     message('bluetoothStatus','Operacja Bluetooth nie powiodła się.');
   }finally{
     bluetoothBusy=false;
-    el('scanBluetooth').disabled=el('usbOutput').disabled=false;
+    el('autoBluetooth').disabled=el('scanBluetooth').disabled=el('usbOutput').disabled=false;
     el('pairBluetooth').disabled=!list.value;
   }
 }
 el('openBluetooth').onclick=()=>{
+  el('autoBluetooth').checked=!!state?.reconnect_address;
   el('bluetoothDialog').showModal();
   message('bluetoothStatus',state?.bluetooth_output?'Wybrano Bluetooth.':'Włącz tryb parowania głośnika i wyszukaj go.');
+};
+el('autoBluetooth').onchange=()=>{
+  if(state?.bluetooth_output||state?.reconnect_address)bluetoothCommand('auto');
 };
 el('scanBluetooth').onclick=()=>bluetoothCommand('scan');
 el('pairBluetooth').onclick=()=>bluetoothCommand('pair',el('bluetoothDevices').value);
@@ -3625,6 +3712,7 @@ def run():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path, default=Path('/userdata/u1-audio'))
     parser.add_argument('--sounds-dir', type=Path, default=SOUNDS_DIR)
+    parser.add_argument('--recover-ub500', action='store_true')
     parser.add_argument('--lan', action='store_true')
     parser.add_argument('--fluidd-root', type=Path)
     parser.add_argument('--remove-fluidd-shortcut', action='store_true')
@@ -3655,6 +3743,12 @@ def run():
         signal.signal(sig, lambda *_: stop.set())
     server = ThreadingHTTPServer(('0.0.0.0' if args.lan else '127.0.0.1', 8766), Handler)
     server.audio = audio = Audio(args.data, args.sounds_dir)
+    if args.recover_ub500:
+        try:
+            recover_ub500()
+        except OSError:
+            logging.exception('UB500 startup recovery failed')
+    threading.Thread(target=audio.reconnect_loop, args=(stop,), daemon=True).start()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     previous = None

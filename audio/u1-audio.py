@@ -1516,35 +1516,46 @@ html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]){--muted:#45535a}
 html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth,#radio,#usbOk,#importSounds):enabled{color:white}
 @media(min-width:960px){html:not([data-skin=native]) main{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
 
-html[data-skin=layers] body{max-width:none;margin:0;padding:0;min-height:100dvh;background:#0d191e}
-html[data-skin=layers] header{padding:.75rem clamp(.8rem,4vw,4rem);border-bottom:1px solid #335259;background:#112228}
+html[data-skin=layers] body{max-width:none;margin:0;padding:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#0d191e}
+html[data-skin=layers] header{flex:none;gap:.45rem;padding:.4rem max(.7rem,env(safe-area-inset-right)) .4rem max(.7rem,env(safe-area-inset-left));border-bottom:1px solid #335259;background:#112228}
 html[data-skin=layers] main{display:none}
-html[data-skin=layers] #skinHost{margin:0;position:relative;isolation:isolate;overflow:hidden;padding:.6rem clamp(.45rem,3vw,3rem) 1rem;background:radial-gradient(ellipse at 42% 34%,#294548 0%,#13272a 48%,#101d23 88%)}
-.layerWorld{position:relative;height:clamp(390px,72dvh,820px);perspective:1300px;isolation:isolate}
+html[data-skin=layers] #skinHost{margin:0;position:relative;isolation:isolate;overflow:hidden;flex:1;min-height:0;display:flex;flex-direction:column;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:radial-gradient(ellipse at 42% 34%,#294548 0%,#13272a 48%,#101d23 88%)}
+.layerWorld{position:relative;flex:1;min-height:0;overflow:hidden;perspective:1500px;isolation:isolate}
 .layerWorld::before{content:"";position:absolute;inset:42% -20% -25%;transform:rotateX(67deg);background:repeating-linear-gradient(90deg,transparent 0 49px,#80dad92c 50px),repeating-linear-gradient(0deg,transparent 0 49px,#80dad92c 50px);pointer-events:none}
-.layerPlane{--tone:#a1ffe0;position:absolute;inset:21% auto auto 2%;width:30%;height:49%;padding:0;border:1px solid color-mix(in srgb,var(--tone) 65%,#182b30);border-radius:8px;
+.layerPlane{--tone:#a1ffe0;position:absolute;inset:5% auto auto 1.5%;width:31%;height:84%;padding:0;border:1px solid color-mix(in srgb,var(--tone) 65%,#182b30);border-radius:8px;
  background:linear-gradient(145deg,#293b40,#10252c 75%);box-shadow:-5px 5px #254850,-10px 10px #162c34,0 25px 55px #0006;
- transform:rotateY(-16deg) rotateX(7deg);transition:transform .32s ease,opacity .2s ease,left .35s ease,top .35s ease,width .35s ease,height .35s ease;overflow:hidden}
-.layerPlane:nth-child(2){--tone:#deb8ff;left:35%;top:28%}
-.layerPlane:nth-child(3){--tone:#ffcd8b;left:68%;top:35%}
+ transform:rotateY(-9deg) rotateX(2deg);transition:transform .32s ease,opacity .2s ease,left .35s ease,top .35s ease,width .35s ease,height .35s ease;overflow:hidden}
+.layerPlane:nth-child(2){--tone:#deb8ff;left:34.5%;top:8%}
+.layerPlane:nth-child(3){--tone:#ffcd8b;left:67.5%;top:11%}
 .layerPlane .layerEnter{width:100%;height:100%;margin:0;display:grid;align-content:center;justify-items:start;gap:.45rem;padding:clamp(.65rem,2vw,2rem);background:transparent;border:0;text-align:start}
 .layerEnter strong{color:var(--tone);font-size:clamp(1.05rem,2.4vw,2.3rem);line-height:1.05}
 .layerEnter small{color:#c4d6db;font-size:.93rem}
 .layerBands{display:flex;align-items:end;gap:3px;height:2.5rem;width:100%;margin-top:.5rem}
 .layerBands i{flex:1;background:var(--tone);height:100%;transform-origin:bottom;transform:scaleY(var(--v,.04))}
 .layerWorld[data-open] .layerPlane:not(.entered){visibility:hidden;opacity:0;pointer-events:none;transform:translateZ(-220px)}
-.layerWorld .layerPlane.entered{inset:2% auto auto 2%;width:96%;height:94%;transform:translateZ(0);display:flex;flex-direction:column}
+.layerWorld .layerPlane.entered{inset:0;width:100%;height:100%;border-radius:0;transform:translateZ(0);display:flex;flex-direction:column}
 .layerPlane .layerTools{padding:.65rem 1rem;display:flex;gap:.8rem;align-items:center;color:var(--tone);border-bottom:1px solid #446067}
 .layerContents{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:clamp(.45rem,2vw,1.4rem);scrollbar-color:#658786 #17282c}
 .layerContents section{margin:0 0 .65rem}
 .layerContents .radioGroup{gap:.15rem}
-html[data-skin=layers] #sceneNav{position:relative;justify-content:center;margin:.45rem auto 0}
 html[data-skin=layers] #status,html[data-skin=layers] #usbInputs{position:relative;margin:.4rem 0 0}
-@media(min-width:850px){.layerContents>.eventsCard,.layerContents>.libraryCard{max-width:62rem;margin-inline:auto}}
-@media(max-width:640px){.layerWorld{height:clamp(420px,68dvh,740px)}.layerWorld .layerPlane:not(.entered){width:82%;height:25%;left:5%;top:6%;transform:rotateY(-12deg) rotateX(5deg)}
-.layerWorld .layerPlane:nth-child(2):not(.entered){left:9%;top:35%}.layerWorld .layerPlane:nth-child(3):not(.entered){left:13%;top:64%}
-.layerBands{height:.85rem;margin:0}.layerPlane .layerEnter{gap:.2rem}.layerContents .output label{width:100%}}
-@media(max-height:500px){.layerWorld{height:max(245px,72dvh)}}
+html[data-skin=layers] #sceneDock{display:none}
+html[data-skin=layers] #status:empty{display:none}
+.layerPlane .layerTools{flex:none;padding:.25rem .7rem}
+.layerContents{min-width:0}
+@media(max-width:640px) and (orientation:portrait){
+ html[data-skin=layers] header h1{font-size:1.35rem}
+ html[data-skin=layers] .panelOptions{gap:.3rem;flex-wrap:nowrap}
+ .layerWorld .layerPlane:not(.entered){width:94%;height:30.5%;left:1.5%;top:1.5%;transform:rotateY(-6deg) rotateX(2deg)}
+ .layerWorld .layerPlane:nth-child(2):not(.entered){left:3%;top:34.2%}
+ .layerWorld .layerPlane:nth-child(3):not(.entered){left:4.5%;top:66.8%}
+ .layerPlane .layerEnter{gap:.25rem}.layerContents .output label{width:100%}
+}
+@media(max-height:500px){
+ html[data-skin=layers] header h1{font-size:1.2rem}
+ html[data-skin=layers] header{padding-block:.15rem}
+ .layerBands{height:.8rem;margin:0}
+}
 @media(prefers-reduced-motion:reduce){.layerPlane{transition:none}}
 </style><header><h1>U1 Audio</h1><div class="panelOptions"><label id="skinOption" hidden><span data-i18n="Wygląd"></span><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
 <div id="skinHost" hidden></div><nav id="sceneNav" hidden></nav><button id="sceneBack" data-i18n="Wstecz" hidden>Back</button><div id="sceneDock"></div>
@@ -1657,7 +1668,7 @@ function mountLayers(){
     layerPlanes.push({root,enter,tools,content,back,bands,title:enter.querySelector('strong'),heading:tools.querySelector('b'),detail:enter.querySelector('small')});
     selectors.forEach(selector=>placeInLayer(document.querySelector(selector),content));
   });
-  for(const node of [sceneNav,el('status'),el('usbInputs')])placeInLayer(node,host);
+  for(const node of [el('status'),el('usbInputs')])placeInLayer(node,host);
   refreshLayerLabels();enterLayer(-1);
 }
 document.addEventListener('keydown',e=>{
@@ -1711,7 +1722,7 @@ function applySkin(id){
   const active=skins.has(id)?id:'native',spatial=spatialSkins.has(active);
   leaveLayers();dock(-1);host.replaceChildren();
   document.documentElement.dataset.skin=active;
-  el('skin').value=active;host.hidden=active==='native';sceneNav.hidden=!spatial;
+  el('skin').value=active;host.hidden=active==='native';sceneNav.hidden=!spatial||active==="layers";
   if(host.hidden)return;
   if(active==="layers"){mountLayers();return}
   const frame=document.createElement('iframe');

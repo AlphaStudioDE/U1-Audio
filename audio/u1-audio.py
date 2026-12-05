@@ -1452,13 +1452,11 @@ main>section{min-width:0;margin:0}
 [data-skin="native"] header{padding-bottom:.8rem;border-bottom:1px solid #35444d}
 [data-skin="native"] .output{background:#202d34;border-inline-start:4px solid var(--accent)}
 [data-skin="native"] .player{background:#121c22;border:1px solid #384952}
+.radioGroup{display:grid;min-width:0;gap:1rem}
+.radioGroup>section{min-width:0;margin:0}
 @media(min-width:960px){
- [data-skin="native"] main{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;
- grid-template-areas:"radio events" "catalog library"}
- [data-skin="native"] .radioCard{grid-area:radio}
- [data-skin="native"] .eventsCard{grid-area:events}
- [data-skin="native"] .catalogCard{grid-area:catalog}
- [data-skin="native"] .libraryCard{grid-area:library}
+ main{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+ main>.radioGroup{grid-row:span 2}
 }
 html[data-skin="tape"]{--surface:#f4efe5;--page:#e9e3d6;--ink:#221f1b;--accent:#863918}
 html[data-skin="phosphor"]{--surface:#16251f;--page:#101b18;--ink:#dcf4df;--accent:#a5eb90}
@@ -1485,7 +1483,7 @@ html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth
 <div id="skinHost" hidden></div><nav id="sceneNav" hidden></nav><button id="sceneBack" data-i18n="Wstecz" hidden>Back</button><div id="sceneDock"></div>
 <section class="output"><div><h2 data-icon="speaker" data-i18n="Wyjście audio">Audio output</h2>
 <strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
-<main><section class="radioCard"><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
+<main><div class="radioGroup"><section class="radioCard"><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
 <div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
 <div><strong id="nowPlaying"></strong><div id="playState"></div></div></div>
 <label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
@@ -1493,14 +1491,15 @@ html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth
 <label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"><output for="radio_volume"></output></label>
 <button id="radio" hidden data-icon="play">Odtwórz</button>
 <button id="savePreset" data-icon="heart" aria-pressed="false">Dodaj do ulubionych</button></section>
-<section class="eventsCard"><div class="cardHeading"><h2 data-icon="bell" data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><button id="importUsb" data-icon="usb" type="button" data-i18n="Importuj z USB">Importuj z USB</button></div><div id="events"></div>
-</section>
 <section class="catalogCard"><h2 data-icon="search">Radio Browser</h2>
 <form id="search"><input id="query" type="search" maxlength="64" required data-i18n-placeholder="Nazwa stacji" aria-label="Nazwa stacji" placeholder="Nazwa stacji">
 <button data-i18n="Szukaj">Szukaj</button></form>
 <nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-icon="heart" data-i18n="Ulubione">Ulubione</button></nav>
 <p id="catalogStatus" role="status"></p><div id="results"></div>
-<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section><section class="libraryCard"><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2>
+<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section></div>
+<section class="eventsCard"><div class="cardHeading"><h2 data-icon="bell" data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><button id="importUsb" data-icon="usb" type="button" data-i18n="Importuj z USB">Importuj z USB</button></div><div id="events"></div>
+</section>
+<section class="libraryCard"><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2>
 <p data-i18n="Pliki WAV i MP3">WAV / MP3</p>
 <input id="soundFiles" type="file" hidden accept=".wav,.mp3" multiple>
 <button id="importSounds" data-icon="plus" type="button" data-i18n="Dodaj dźwięki">Dodaj dźwięki</button>
@@ -1528,7 +1527,7 @@ const el=id=>document.getElementById(id);
 // Add a bundled skin here, then scope its CSS to html[data-skin="its-id"].
 const skins=new Map(Object.entries({"native": "U1 Audio Native", "tape": "Studio Tape", "phosphor": "Phosphor", "night": "Night Shift", "kiln": "Kiln", "shortwave": "Shortwave", "contour": "Contour", "vector": "Vectorscope", "layers": "Warstwy", "studio": "Studio Session", "circuit": "Light Circuit"}));
 const spatialSkins=new Set(['layers','studio','circuit']);
-const destinations=['.radioCard','.eventsCard','.output'];
+const destinations=['.radioGroup','.eventsCard','.output'];
 let skinSnapshot=null, sourceSlot=null, currentCard=null, eventIndex=0, skinVisible=true;
 const host=el('skinHost'), sceneNav=el('sceneNav');
 const sceneButtons=[];

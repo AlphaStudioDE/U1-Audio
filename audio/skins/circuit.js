@@ -1,3 +1,4 @@
+const AudioMeter = parent.AudioMeter;
 const api = parent.skinPanel,
   canvas = document.querySelector("canvas"),
   g = canvas.getContext("2d");
@@ -100,7 +101,7 @@ function gate(i) {
     g.stroke();
   }
   for (let k = 0; k < 36; k++) {
-    let a = (k * Math.PI) / 18 + 0.08 * (i === 0 && !playing ? 0 : clock);
+    let a = (k * Math.PI) / 18 + 0.08 * clock;
     poly(
       [
         [r * 0.98 * Math.cos(a), r * 0.98 * Math.sin(a)],
@@ -129,7 +130,8 @@ function frame(now) {
   });
   const dt = Math.min(0.09, (now - last) / 1000);
   last = now;
-  if (!reduced.matches) clock += dt;
+  const energy = Math.sqrt(AudioMeter.frame.level);
+  if (!reduced.matches) clock += dt * energy * 3;
   const k = reduced.matches ? 1 : 1 - Math.exp(-dt * 3.1);
   camX += ((active < 0 ? 0 : tracks[active]) - camX) * k;
   camZ += ((active < 0 ? 0 : 13) - camZ) * k;
@@ -177,9 +179,8 @@ function frame(now) {
       );
     }
     for (let j = 0; j < 5; j++) {
-      let z =
-        1 + ((clock * (playing || i !== 0 ? 4 : 0) + j * 5 + i * 1.4) % 25);
-      if (z > camZ + 0.8)
+      let z = 1 + ((clock * 4 + j * 5 + i * 1.4) % 25);
+      if (energy > 0 && z > camZ + 0.8)
         luminous(
           [project(x - 0.34, 0.06, z), project(x + 0.34, 0.06, z)],
           c,

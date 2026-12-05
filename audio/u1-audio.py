@@ -28,7 +28,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SKIN_ASSETS = None  # Populated by build_service.py in standalone packages.
-SKIN_FILES = frozenset({'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
+SKIN_FILES = frozenset({'meter.js', 'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
 
 
 def skin_asset(name):
@@ -796,9 +796,30 @@ class UsbImport:
             self.update(status='cancelled' if self.cancel.is_set() else status, file='')
 
 
+class MonitorPCM:
+    """Keep only the most recent stereo window, in RAM, for visible browser skins."""
+    window_bytes = 2048 * 2 * 2
+
+    def __init__(self):
+        self.latest = (0, b'')
+
+    def drain(self, stream):
+        with stream:
+            while True:
+                block = stream.read(self.window_bytes)
+                if not block:
+                    return
+                self.latest = (time.monotonic(), block.ljust(self.window_bytes, b'\0'))
+
+    def frame(self):
+        stamp, block = self.latest
+        return block if time.monotonic() - stamp < 0.25 else b''
+
+
 class Audio:
     def __init__(self, data, sounds=None):
         self.data = data
+        self.monitor = MonitorPCM()
         self.sounds = SoundLibrary(sounds if sounds is not None else data / "sounds")
         self.usb_import = UsbImport(self.sounds)
         self.bluetooth = BluetoothOutput()
@@ -895,6 +916,7 @@ class Audio:
         temp.replace(self.data / 'settings.json')
 
     def stop_child(self):
+        self.monitor = MonitorPCM()
         if self.stream_cancel:
             self.stream_cancel.set()
             self.stream_cancel = None
@@ -927,14 +949,18 @@ class Audio:
                 ['/usr/bin/ffmpeg', '-nostdin', '-loglevel', 'error',
                  '-threads', '1', '-filter_threads', '1', *flags,
                  '-i', 'pipe:0' if relay else str(source), '-vn', '-af', f'volume={volume / 100}',
-                 *output_format, '-f', 'alsa', pcm],
-                stdin=subprocess.PIPE if relay else subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                 *output_format, '-f', 'alsa', pcm,
+                 '-map', '0:a:0', '-af', f'volume={volume / 100}',
+                 '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
+                 '-f', 's16le', '-flush_packets', '1', 'pipe:1'],
+                stdin=subprocess.PIPE if relay else subprocess.DEVNULL, stdout=subprocess.PIPE)
         except OSError:
             self.notice = 'playback_error'
             logging.exception('Cannot launch FFmpeg')
             return False
         self.notice = ''
         self.kind = kind
+        threading.Thread(target=self.monitor.drain, args=(self.process.stdout,), daemon=True).start()
         if relay:
             self.stream_cancel = threading.Event()
             threading.Thread(target=relay_stream, args=(source, self.process.stdin, self.stream_cancel),
@@ -1248,6 +1274,9 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.audio.lock:
                 snapshot = self.server.audio.snapshot()
             self.reply(200, snapshot)
+        elif self.path == '/monitor.pcm':
+            frame = self.server.audio.monitor.frame()
+            self.send(200 if frame else 204, frame, 'application/octet-stream')
         elif self.path == '/sounds':
             self.reply(200, self.server.audio.sounds.list())
         elif self.path == '/controller-events':
@@ -1469,6 +1498,11 @@ html[data-skin="layers"]{--surface:#1a2c31;--page:#101b22;--ink:#effbea;--accent
 html[data-skin="studio"]{--surface:#44392f;--page:#332c25;--ink:#fff1dc;--accent:#ffbe76}
 html[data-skin="circuit"]{--surface:#0e202d;--page:#060e16;--ink:#dcfaff;--accent:#64ecff}
 
+.nativeMeter{margin-inline-start:auto;display:none;font:11px monospace;color:var(--muted)}
+html[data-skin="native"] .nativeMeter{display:block}
+.nativeMeter div{display:flex;align-items:center;gap:.4rem;margin:.25rem}
+.nativeMeter i{display:block;width:clamp(2rem,7vw,5rem);height:5px;background:#35444d}
+.nativeMeter i::after{content:"";display:block;width:100%;height:100%;background:var(--accent);transform-origin:left;transform:scaleX(var(--level,0))}
 #skinHost{margin:1rem 0}#skinHost iframe{display:block;width:100%;border:0;border-radius:12px}
 iframe.instrument{aspect-ratio:1100/270}iframe.spatial{height:clamp(210px,45vh,420px)}
 html:not([data-skin=native]) body{background:var(--page);max-width:70rem}
@@ -1485,7 +1519,7 @@ html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth
 <strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
 <main><div class="radioGroup"><section class="radioCard"><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
 <div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
-<div><strong id="nowPlaying"></strong><div id="playState"></div></div></div>
+<div><strong id="nowPlaying"></strong><div id="playState"></div></div><div class="nativeMeter" aria-hidden="true"><div>L <i></i></div><div>R <i></i></div></div></div>
 <label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
 <option value="rns">Radio Nowy Świat</option></select></label>
 <label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"><output for="radio_volume"></output></label>
@@ -1520,7 +1554,7 @@ html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth
 <p><button id="usbCancel" type="button" data-i18n="Anuluj">Anuluj</button><button id="usbOk" type="button" hidden>OK</button></p>
 </dialog></section>
 </main>
-<script>
+<script src="/skins/meter.js"></script><script>
 const el=id=>document.getElementById(id);
 // Keep translations local to the web UI; API identifiers remain unchanged.
 // English, Italian and Polish web localization contributed by ubaccu (Bottega3DLab).
@@ -4059,6 +4093,13 @@ el('language').onchange=()=>{
 el('language').replaceChildren(...supported.map(code=>new Option(languageNames[code],code)));
 applyLanguage();
 initSkins();
+let playerVisible=true;
+if('IntersectionObserver' in window)new IntersectionObserver(([entry])=>{playerVisible=entry.isIntersecting}).observe(el('playerToggle').parentElement);
+AudioMeter.start(()=>!document.hidden&&(skinPanel.skin==='native'?playerVisible:skinVisible),frame=>{
+  if(skinPanel.skin==='native')document.querySelectorAll('.nativeMeter i').forEach((bar,i)=>{
+    bar.style.setProperty('--level',Math.min(1,Math.sqrt(frame.rms[i])));
+  });
+});
 refresh();refreshSounds().catch(()=>{});
 setInterval(()=>{if(!document.hidden){refresh();refreshSounds().catch(()=>{});}},2000);
 </script></html>"""

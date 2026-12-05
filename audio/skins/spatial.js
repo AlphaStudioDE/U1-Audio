@@ -1,3 +1,4 @@
+const AudioMeter = parent.AudioMeter;
 const api = parent.skinPanel,
   studio = api.skin === "studio",
   $ = (s) => document.querySelector(s);
@@ -99,6 +100,7 @@ function start() {
     ctx.font = "600 " + size + "px Segoe UI";
     ctx.fillText(text, x, y);
   }
+  const leds = [];
   function instrument(p, i) {
     const ivory = 0xbeb9a6;
     block(p, 3.8, 0.5, 2.7, i === 1 ? 0x35373a : ivory, 0, 0, 0);
@@ -173,7 +175,9 @@ function start() {
         lettering(g, live.volume + "%", 28, h - 36, 115, "#f5cb89");
       });
       for (let k = 0; k < 14; k++)
-        block(p, 0.13, 0.02, 0.28, 0x45453c, -1.52 + k * 0.22, 0.26, 0.92);
+        leds.push(
+          block(p, 0.13, 0.02, 0.28, 0x45453c, -1.52 + k * 0.22, 0.26, 0.92),
+        );
     }
   }
   function layer(p, i) {
@@ -335,15 +339,15 @@ function start() {
       screens.forEach((f) => f());
       screenDirty = false;
     }
-    moving.forEach(({ bar, n, i }) => {
-      bar.scale.y =
-        i === 0 && !live.playing
-          ? 0.3
-          : 0.35 +
-            1.15 *
-              (0.5 + 0.5 * Math.sin(n * 0.39 + time * (1 + i * 0.7))) *
-              (0.6 + 0.4 * Math.cos(n * 0.72 - time));
+    const measurement = AudioMeter.frame;
+    moving.forEach(({ bar, n }) => {
+      bar.scale.y = 0.035 + 1.5 * measurement.bands[Math.round((n * 122) / 28)];
     });
+    leds.forEach((lamp, index) =>
+      lamp.material.emissive.setHex(
+        index < Math.ceil(Math.sqrt(measurement.level) * 14) ? 0xeea24b : 0,
+      ),
+    );
     const close = active >= 0;
     desired.set(
       slide * (studio ? 4.12 : 4.65),

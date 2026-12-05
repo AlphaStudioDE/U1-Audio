@@ -168,6 +168,7 @@ class AudioTest(unittest.TestCase):
     def test_preview_toggles_current_chime_and_clears_on_exit(self):
         class Player:
             def __init__(self):
+                self.stdout = io.BytesIO()
                 self.returncode = None
 
             def poll(self):
@@ -206,6 +207,7 @@ class AudioTest(unittest.TestCase):
                 self.assertIn('pipe:0', args)
                 self.assertNotIn(audio.STATIONS['357'][1], args)
                 self.assertEqual(args[args.index('-format_whitelist') + 1], 'mp3,aac')
+                args = args[:args.index('plughw:3,0') + 1]
                 self.assertNotIn('-ac', args)
                 self.assertNotIn('-ar', args)
                 self.assertEqual(args[-3:], ['-f', 'alsa', 'plughw:3,0'])

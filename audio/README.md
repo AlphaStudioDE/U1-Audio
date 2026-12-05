@@ -87,8 +87,9 @@ playback still need testing.
 
 Use the appearance selector next to the language selector. U1 Audio Native is the default.
 The browser remembers its own selection. Studio Tape, Phosphor, Night Shift, Kiln,
-Shortwave, Contour and Vectorscope animate the panel in the browser. The visualizations
-respond to playback state and do not sample the audio. Warstwy, Studio Session and
+Shortwave, Contour and Vectorscope animate the panel in the browser. Visible skins fetch the latest 2048-frame stereo PCM window from the local service.
+The browser measures the waveform, levels and spectrum after software volume.
+Only the monitoring output is converted to 48 kHz stereo. Samples stay in memory. Warstwy, Studio Session and
 Light Circuit let you open the existing radio, chime and output controls from a scene.
 The same controls also work with the navigation buttons when WebGL is unavailable.
 

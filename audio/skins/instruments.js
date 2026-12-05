@@ -1,3 +1,4 @@
+const AudioMeter = parent.AudioMeter;
 const api = parent.skinPanel,
   c = document.querySelector("canvas"),
   g = c.getContext("2d");
@@ -69,6 +70,7 @@ function reel(x, y, a) {
   dot(0, 0, 7, "#b3b4a9");
   g.restore();
 }
+let signal = AudioMeter.frame;
 function tape() {
   rect(0, 0, 1100, 270, "#282b27");
   for (let i = 0; i < 270; i += 3) rect(0, i, 1100, 1, "#ffffff05");
@@ -94,7 +96,7 @@ function tape() {
         j % 5 ? 1 : 3,
       );
     }
-    let a = -1.52 + 0.42 * Math.sin(t * 4 + k) + 0.16 * Math.sin(t * 7);
+    let a = -2.64 + 2.07 * Math.min(1, Math.sqrt(signal.rms[k]));
     line(0, 0, Math.cos(a) * 72, Math.sin(a) * 72, "#e48b58", 2);
     dot(0, 0, 5, "#ada992");
     txt(k ? "R" : "L", -5, 24, 13, "#c7c3af");
@@ -108,26 +110,29 @@ function tape() {
     "#dcac72",
   );
 }
-function wave(x, s) {
-  return (
-    0.5 + 0.5 * Math.sin(x * 0.022 + s + Math.sin(x * 0.059 - s * 1.6) * 2)
-  );
-}
 function scope() {
   rect(0, 0, 1100, 270, "#0b1814");
   for (let x = 45; x < 1080; x += 50) line(x, 30, x, 224, "#223b2c");
   for (let y = 42; y <= 224; y += 36) line(45, y, 1060, y, "#223b2c");
   for (let i = 0; i < 123; i++) {
-    let x = 51 + i * 8.15,
-      h =
-        32 + 132 * wave(i * 8, t) * (0.4 + 0.6 * Math.sin(i * 0.039 + 1) ** 2);
+    const x = 51 + i * 8.15,
+      h = 166 * signal.bands[i];
+    if (h < 1) continue;
     for (let j = 0; j < h; j += 6)
       rect(x, 215 - j, 5.9, 4, j > 120 ? "#d6f896" : "#63c59c");
     rect(x, 205 - h, 6, 2, "#e3f7b2");
   }
   txt("SPECTRUM     /     MONITOR", 48, 22, 12, "#a5e8bd");
   ["32", "125", "500", "2k", "8k", "16k Hz"].forEach((s, i) =>
-    txt(s, 47 + i * 195, 247, 13, "#9ac2a8"),
+    txt(
+      s,
+      51 +
+        (994 * Math.log([32, 125, 500, 2000, 8000, 16000][i] / 32)) /
+          Math.log(500),
+      247,
+      13,
+      "#9ac2a8",
+    ),
   );
 }
 function deck() {
@@ -135,12 +140,10 @@ function deck() {
   for (let i = 0; i < 14; i++)
     line(36 + i * 59, 38, 36 + i * 59, 223, "#343144");
   for (let i = 0; i < 380; i++) {
-    let x = 36 + i * 2,
-      h =
-        9 +
-        70 *
-          wave(i * 3 + t * 32, t * 0.2) *
-          (0.45 + 0.55 * Math.abs(Math.sin(i * 0.12 + t * 1.6)));
+    const x = 36 + i * 2,
+      idx = Math.floor((i * signal.left.length) / 380);
+    const h =
+      78 * Math.max(Math.abs(signal.left[idx]), Math.abs(signal.right[idx]));
     rect(x, 129 - h, 1.8, h * 2, i < 182 ? "#ad8df4" : "#63d5da");
     rect(x, 129 - h * 0.36, 1.8, h * 0.72, "#e3d7fa");
   }
@@ -181,7 +184,11 @@ function kiln() {
   const angle = t * 0.93,
     center = 550;
   function bead(a, k) {
-    const r = 118 + 50 * Math.cos(k * 0.071) + 12 * Math.cos(8 * a + k * 0.03);
+    const r =
+      118 +
+      50 * Math.cos(k * 0.071) +
+      (8 + 30 * signal.bands[Math.round((k * 122) / 50)]) *
+        Math.cos(8 * a + k * 0.03);
     return [center + r * Math.cos(a), 224 - 3.1 * k + 0.27 * r * Math.sin(a)];
   }
   for (let k = 0; k < 51; k++) {
@@ -231,7 +238,7 @@ function shortwave() {
   glow.addColorStop(0.55, "#2f2c23");
   glow.addColorStop(1, "#211f1a");
   rect(28, 24, 1044, 222, glow);
-  const x = 175 + station * 294 + Math.sin(t * 1.1) * 2;
+  const x = 175 + station * 294;
   for (let i = 0; i < 101; i++) {
     const pos = 60 + 9.8 * i,
       major = i % 10 === 0;
@@ -261,7 +268,9 @@ function shortwave() {
       913 + i * 17,
       230,
       3,
-      i <= 2 + Math.sin(t * 3) * 2 ? "#ffcd72" : "#655943",
+      i < Math.ceil(Math.min(1, Math.sqrt(signal.level)) * 5)
+        ? "#ffcd72"
+        : "#655943",
     );
   txt("FM   /   MHz", 44, 238, 11, "#e3cf9b");
 }
@@ -276,11 +285,11 @@ function contour() {
       const x = j * 7.7 - 8,
         mid = 554 + 99 * Math.sin(k * 0.057 + t * 0.3);
       const envelope = Math.exp(-((x - mid) ** 2) / 57500);
+      const band = Math.round((j * 122) / 146);
       const mountains =
         envelope *
-        (75 +
-          29 * Math.sin(x * 0.022 + k * 0.11 + t) +
-          17 * Math.cos(x * 0.043 - k * 0.09 - t * 0.5));
+        (22 + 95 * signal.bands[band]) *
+        (0.75 + 0.25 * Math.cos(k * 0.15 + x * 0.014));
       pts.push([x, 109 + 3.75 * k - mountains]);
     }
     g.beginPath();
@@ -306,25 +315,18 @@ function vector() {
       line(cx - 220, cy + j * 25, cx + 220, cy + j * 25, "#234352");
       line(cx + j * 50, cy - 101, cx + j * 50, cy + 101, "#234352");
     }
-    for (let trail = 5; trail >= 0; trail--) {
-      const phase = t * 0.6 - trail * 0.068 + id * 0.65,
-        points = [];
-      for (let j = 0; j <= 440; j++) {
-        const a = (j * Math.PI) / 220;
-        points.push([
-          cx + 163 * Math.sin(a * (id ? 4 : 3) + phase),
-          cy + 87 * Math.sin(a * (id ? 3 : 2) - phase * 0.6),
-        ]);
-      }
-      path(
-        points,
-        trail
-          ? "rgba(75,224,233," + (0.055 + 0.02 * (5 - trail)) + ")"
-          : "#aefff5",
-        trail ? 2 : 1.9,
+    const points = [];
+    for (let j = 0; j < 512; j++) {
+      const l = signal.left[j],
+        r = signal.right[j];
+      points.push(
+        id
+          ? [cx + (170 * (l + r)) / 2, cy - (90 * (l - r)) / 2]
+          : [cx + 170 * l, cy - 90 * r],
       );
     }
-    txt(id ? "SIDE   /   Y" : "MID    /   X", cx - 232, 25, 12, "#b1dae1");
+    path(points, "#aefff5", 1.9);
+    txt(id ? "MID   /   SIDE" : "L   /   R", cx - 232, 25, 12, "#b1dae1");
   }
 }
 function draw() {
@@ -336,12 +338,17 @@ function tick(now) {
   requestAnimationFrame(tick);
   if (!api.visible() || now - last < 50) return;
   const live = api.read();
-  const animated = live.playing && !api.reduced();
-  if (!animated && previousSnapshot === live) return;
+  const next = AudioMeter.frame;
+  const animated = next.level > 0 && !api.reduced();
+  if (!animated && previousSnapshot === live && signal === next) return;
   previousSnapshot = live;
-  playing = live.playing;
+  signal = next;
+  playing = live.playing || signal.level > 0;
   station = (live.stationIndex / Math.max(1, live.stationCount - 1)) * 2;
-  if (animated) t += Math.min(0.1, (now - last) / 1000);
+  if (animated)
+    t +=
+      Math.min(0.1, (now - last) / 1000) *
+      Math.min(2, 4 * Math.sqrt(signal.level));
   last = now;
   draw();
 }

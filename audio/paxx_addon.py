@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+from build_service import service_bytes
 from pathlib import Path
 import tarfile
 
@@ -81,7 +82,7 @@ quick_actions:
 
 def make_archive(source, target):
     with tarfile.open(target, 'w:gz') as archive:
-        data = (source / 'u1-audio.py').read_bytes().replace(b'\r\n', b'\n')
+        data = service_bytes(source)
         member = tarfile.TarInfo(f'u1-audio-{VERSION}/u1-audio.py')
         member.mode = 0o755
         member.size = len(data)

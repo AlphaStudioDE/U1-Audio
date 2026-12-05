@@ -27,6 +27,23 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+SKIN_ASSETS = None  # Populated by build_service.py in standalone packages.
+SKIN_FILES = frozenset({'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
+
+
+def skin_asset(name):
+    if name not in SKIN_FILES:
+        return None
+    if SKIN_ASSETS is None:
+        try:
+            return (Path(__file__).with_name('skins') / name).read_bytes()
+        except FileNotFoundError:
+            return None
+    import base64
+    import gzip
+    return gzip.decompress(base64.b85decode(SKIN_ASSETS[name]))
+
+
 EVENTS = ('start', 'complete', 'pause', 'error')
 FLUIDD_SHORTCUT_TAG = b'<script defer src="./u1-audio-shortcut.js"></script>'
 FLUIDD_SHORTCUT_SCRIPTS = re.compile(
@@ -1220,6 +1237,13 @@ class Handler(BaseHTTPRequestHandler):
         elif urlsplit(self.path).path == '/fluidd-health.svg':
             self.send(200, b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
                       'image/svg+xml')
+        elif self.path.startswith('/skins/'):
+            name = self.path[len('/skins/'):]
+            asset = skin_asset(name)
+            if asset is None:
+                self.reply(404, {})
+            else:
+                self.send(200, asset, 'text/javascript' if name.endswith('.js') else 'text/plain')
         elif self.path == '/state':
             with self.server.audio.lock:
                 snapshot = self.server.audio.snapshot()
@@ -1322,7 +1346,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-WEB = """<!doctype html><html lang="en"><meta charset="utf-8">
+WEB = """<!doctype html><html lang="en" data-skin="native"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 Audio</title><style>
 :root{color-scheme:dark;--ink:#f3f6f8;--muted:#bdcbd3;--line:#617582;--accent:#ffba79;accent-color:var(--accent)}
@@ -1416,17 +1440,72 @@ h2[data-icon]::before{color:var(--accent)}
 [data-icon="bell"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0'/%3E%3C/svg%3E")}
 [data-icon="music"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M9 17V6l11-3v12M9 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 15a3 3 0 1 1-6 0 3 3 0 0 1 6 0'/%3E%3C/svg%3E")}
 [data-icon="radio"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M3 8h18v12H3zM4 8l14-6M15 14a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6 11h1'/%3E%3C/svg%3E")}
-</style><header style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Audio</h1><select id="language" aria-label="Language"></select></header>
+/* Bundled skins share the same controls, API and translation keys. */
+header,.cardHeading,.panelOptions{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+header h1,.cardHeading h2{margin:0}
+.panelOptions label{margin:0}
+[hidden]{display:none!important}
+main{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem}
+main>section{min-width:0;margin:0}
+[data-skin="native"]{--accent:#ffb36b;--muted:#b5c3cb;--ink:#f2f5f7;--line:#536570}
+[data-skin="native"] body{background:#10171b}
+[data-skin="native"] header{padding-bottom:.8rem;border-bottom:1px solid #35444d}
+[data-skin="native"] .output{background:#202d34;border-inline-start:4px solid var(--accent)}
+[data-skin="native"] .player{background:#121c22;border:1px solid #384952}
+@media(min-width:960px){
+ [data-skin="native"] main{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;
+ grid-template-areas:"radio events" "catalog library"}
+ [data-skin="native"] .radioCard{grid-area:radio}
+ [data-skin="native"] .eventsCard{grid-area:events}
+ [data-skin="native"] .catalogCard{grid-area:catalog}
+ [data-skin="native"] .libraryCard{grid-area:library}
+}
+html[data-skin="tape"]{--surface:#f4efe5;--page:#e9e3d6;--ink:#221f1b;--accent:#863918}
+html[data-skin="phosphor"]{--surface:#16251f;--page:#101b18;--ink:#dcf4df;--accent:#a5eb90}
+html[data-skin="night"]{--surface:#222231;--page:#181822;--ink:#f2effa;--accent:#ffac6e}
+html[data-skin="kiln"]{--surface:#faf7ef;--page:#ece7de;--ink:#252321;--accent:#963518}
+html[data-skin="shortwave"]{--surface:#2d2c22;--page:#22221b;--ink:#f7edd1;--accent:#ffcb70}
+html[data-skin="contour"]{--surface:#242034;--page:#1a1725;--ink:#f5eefe;--accent:#e6a8ff}
+html[data-skin="vector"]{--surface:#f5f9fa;--page:#e5edf1;--ink:#132b37;--accent:#006a86}
+html[data-skin="layers"]{--surface:#1a2c31;--page:#101b22;--ink:#effbea;--accent:#a1ffe0}
+html[data-skin="studio"]{--surface:#44392f;--page:#332c25;--ink:#fff1dc;--accent:#ffbe76}
+html[data-skin="circuit"]{--surface:#0e202d;--page:#060e16;--ink:#dcfaff;--accent:#64ecff}
+
+#skinHost{margin:1rem 0}#skinHost iframe{display:block;width:100%;border:0;border-radius:12px}
+iframe.instrument{aspect-ratio:1100/270}iframe.spatial{height:clamp(210px,45vh,420px)}
+html:not([data-skin=native]) body{background:var(--page);max-width:70rem}
+html:not([data-skin=native]) section,html:not([data-skin=native]) dialog{background:var(--surface)}
+html:not([data-skin=native]) .player{background:var(--page)}
+html:not([data-skin=native]) button{color:#eef5f8}
+html:not([data-skin=native]) #playerToggle{color:var(--page)}
+html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]){--muted:#45535a}
+html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth,#radio,#usbOk,#importSounds):enabled{color:white}
+@media(min-width:960px){html:not([data-skin=native]) main{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
+</style><header><h1>U1 Audio</h1><div class="panelOptions"><label id="skinOption" hidden><span data-i18n="Wygląd"></span><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
+<div id="skinHost" hidden></div><nav id="sceneNav" hidden></nav><button id="sceneBack" data-i18n="Wstecz" hidden>Back</button><div id="sceneDock"></div>
 <section class="output"><div><h2 data-icon="speaker" data-i18n="Wyjście audio">Audio output</h2>
-<strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
-<main><div><section><h2 data-icon="bell" data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><div id="events"></div>
-<label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section>
-<section><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2>
+<strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
+<main><section class="radioCard"><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
+<div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
+<div><strong id="nowPlaying"></strong><div id="playState"></div></div></div>
+<label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
+<option value="rns">Radio Nowy Świat</option></select></label>
+<label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"><output for="radio_volume"></output></label>
+<button id="radio" hidden data-icon="play">Odtwórz</button>
+<button id="savePreset" data-icon="heart" aria-pressed="false">Dodaj do ulubionych</button></section>
+<section class="eventsCard"><div class="cardHeading"><h2 data-icon="bell" data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><button id="importUsb" data-icon="usb" type="button" data-i18n="Importuj z USB">Importuj z USB</button></div><div id="events"></div>
+</section>
+<section class="catalogCard"><h2 data-icon="search">Radio Browser</h2>
+<form id="search"><input id="query" type="search" maxlength="64" required data-i18n-placeholder="Nazwa stacji" aria-label="Nazwa stacji" placeholder="Nazwa stacji">
+<button data-i18n="Szukaj">Szukaj</button></form>
+<nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-icon="heart" data-i18n="Ulubione">Ulubione</button></nav>
+<p id="catalogStatus" role="status"></p><div id="results"></div>
+<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section><section class="libraryCard"><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2>
 <p data-i18n="Pliki WAV i MP3">WAV / MP3</p>
 <input id="soundFiles" type="file" hidden accept=".wav,.mp3" multiple>
 <button id="importSounds" data-icon="plus" type="button" data-i18n="Dodaj dźwięki">Dodaj dźwięki</button>
 <p id="soundStatus" role="status"></p>
-<button id="importUsb" data-icon="usb" type="button" data-i18n="Importuj z USB">Importuj z USB</button>
+
 
 <dialog id="bluetoothDialog"><h2 data-icon="bluetooth">Bluetooth</h2>
 <p id="bluetoothStatus" role="status"></p>
@@ -1441,27 +1520,96 @@ h2[data-icon]::before{color:var(--accent)}
 <p id="usbStatus" role="status"></p><progress id="usbProgress" max="100"></progress>
 <p><button id="usbCancel" type="button" data-i18n="Anuluj">Anuluj</button><button id="usbOk" type="button" hidden>OK</button></p>
 </dialog></section>
-</div><div><section><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
-<div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
-<div><strong id="nowPlaying"></strong><div id="playState"></div></div></div>
-<label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
-<option value="rns">Radio Nowy Świat</option></select></label>
-<label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"><output for="radio_volume"></output></label>
-<button id="radio" hidden data-icon="play">Odtwórz</button>
-<button id="savePreset" data-icon="heart" aria-pressed="false">Dodaj do ulubionych</button></section>
-<section><h2 data-icon="search">Radio Browser</h2>
-<form id="search"><input id="query" type="search" maxlength="64" required data-i18n-placeholder="Nazwa stacji" aria-label="Nazwa stacji" placeholder="Nazwa stacji">
-<button data-i18n="Szukaj">Szukaj</button></form>
-<nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-icon="heart" data-i18n="Ulubione">Ulubione</button></nav>
-<p id="catalogStatus" role="status"></p><div id="results"></div>
-<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section></div></main>
+</main>
 <script>
 const el=id=>document.getElementById(id);
 // Keep translations local to the web UI; API identifiers remain unchanged.
 // English, Italian and Polish web localization contributed by ubaccu (Bottega3DLab).
+// Add a bundled skin here, then scope its CSS to html[data-skin="its-id"].
+const skins=new Map(Object.entries({"native": "U1 Audio Native", "tape": "Studio Tape", "phosphor": "Phosphor", "night": "Night Shift", "kiln": "Kiln", "shortwave": "Shortwave", "contour": "Contour", "vector": "Vectorscope", "layers": "Warstwy", "studio": "Studio Session", "circuit": "Light Circuit"}));
+const spatialSkins=new Set(['layers','studio','circuit']);
+const destinations=['.radioCard','.eventsCard','.output'];
+let skinSnapshot=null, sourceSlot=null, currentCard=null, eventIndex=0, skinVisible=true;
+const host=el('skinHost'), sceneNav=el('sceneNav');
+const sceneButtons=[];
+for(let i=0;i<3;i++){
+  const button=document.createElement('button');
+  button.type='button';
+  button.dataset.i18n=['Radio internetowe','Dźwięki drukarki','Wyjście audio'][i];
+  button.onclick=()=>navigateScene(i);
+  sceneNav.append(button);sceneButtons.push(button);
+}
+function dock(i){
+  if(currentCard){sourceSlot.replaceWith(currentCard);currentCard=null}
+  sceneButtons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+  el('sceneBack').hidden=i<0;
+  if(i<0)return;
+  currentCard=document.querySelector(destinations[i]);
+  sourceSlot=document.createComment('panel slot');
+  currentCard.replaceWith(sourceSlot);el('sceneDock').append(currentCard);
+}
+function navigateScene(i){
+  const scene=host.querySelector('iframe')?.contentWindow;
+  if(scene?.openDevice)scene.openDevice(i);else dock(i);
+}
+el('sceneBack').onclick=()=>navigateScene(-1);
+if('IntersectionObserver' in window)new IntersectionObserver(([entry])=>{skinVisible=entry.isIntersecting}).observe(host);
+window.skinPanel={
+  get skin(){return document.documentElement.dataset.skin},
+  visible:()=>skinVisible&&!document.hidden,
+  reduced:()=>matchMedia('(prefers-reduced-motion: reduce)').matches,
+  dock,
+  unavailable:()=>{const frame=host.querySelector('iframe');if(frame)frame.hidden=true},
+  read(){
+    if(skinSnapshot)return skinSnapshot;
+    const keys=Object.keys(events), selected=el('station');
+    return skinSnapshot={station:el('nowPlaying').textContent,stationIndex:Math.max(0,selected.selectedIndex),
+      stationCount:selected.length,playing:!!state?.playing,volume:state?.volume??0,
+      output:el('outputName').textContent,eventIndex,chime:el(keys[eventIndex]).selectedOptions[0]?.textContent??'',
+      eventNames:Object.values(events).map(t),names:sceneButtons.map(b=>b.textContent)};
+  },
+  operate(action){
+    if(!state)return;
+    if(typeof action==='number'){skinSnapshot=null;eventIndex=action;previews[Object.keys(events)[action]].click()}
+    if(action==='play')el('playerToggle').click();
+    if(action==='volume')set('volume',Math.min(100,state.volume+5));
+    if(action==='station'){
+      const list=el('station');if(!list.length)return;
+      list.selectedIndex=(list.selectedIndex+1)%list.length;updatePreset();
+      if(state.radio)send({action:'radio',station:list.value,enabled:true});
+    }
+  }
+};
+function applySkin(id){
+  const active=skins.has(id)?id:'native',spatial=spatialSkins.has(active);
+  dock(-1);host.replaceChildren();
+  document.documentElement.dataset.skin=active;
+  el('skin').value=active;host.hidden=active==='native';sceneNav.hidden=!spatial;
+  if(host.hidden)return;
+  const frame=document.createElement('iframe');
+  frame.title=skins.get(active);frame.className=spatial?'spatial':'instrument';
+  const scripts=active==='circuit'?['circuit']:spatial?['three.min','spatial']:['instruments'];
+  const css='*{box-sizing:border-box}body{margin:0;overflow:hidden}canvas{display:block;width:100vw;height:100vh;touch-action:pan-y}button{position:absolute;transform:translate(-50%,-50%);background:#091820;color:#dcfaff;border:1px solid #6aa9bb;border-radius:4px;padding:.3em .55em;cursor:pointer}';
+  frame.srcdoc='<!doctype html><meta charset="utf-8"><style>'+css+'</style><canvas></canvas>'+
+    scripts.map(name=>'<scr'+'ipt src="/skins/'+name+'.js"></scr'+'ipt>').join('');
+  host.append(frame);
+}
+function initSkins(){
+  const select=el('skin');
+  for(const [id,title] of skins)select.add(new Option(title,id));
+  let saved;
+  try{saved=localStorage.getItem('u1-audio-skin');}catch{}
+  applySkin(saved);
+  el('skinOption').hidden=skins.size<2;
+  select.onchange=()=>{
+    applySkin(select.value);
+    try{localStorage.setItem('u1-audio-skin',select.value);}catch{}
+  };
+}
 const languageNames={"cs-CZ": "Čeština", "da-DK": "Dansk", "de-DE": "Deutsch", "el-GR": "Ελληνικά", "en-GB": "English", "es-ES": "Español", "fi-FI": "Suomi", "fr-FR": "Français", "he-IL": "עברית", "hu-HU": "Magyar", "id-ID": "Bahasa Indonesia", "it-IT": "Italiano", "nb-NO": "Norsk bokmål", "nl-NL": "Nederlands", "pl-PL": "Polski", "pt-BR": "Português (Brasil)", "pt-PT": "Português (Portugal)", "ro-RO": "Română", "ru-RU": "Русский", "sk-SK": "Slovenčina", "sv-SE": "Svenska", "tr-TR": "Türkçe", "uk-UA": "Українська", "vi-VN": "Tiếng Việt", "zh-CN": "简体中文", "zh-TW": "繁體中文"};
 const translations={
   "cs-CZ": {
+    "Wygląd": "Vzhled",
     "Wyjście audio": "Zvukový výstup",
     "AutoConnect": "Automaticky připojit",
     "Szukanie plików WAV i MP3…": "Hledání souborů WAV a MP3…",
@@ -1539,6 +1687,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Přepněte reproduktor do režimu párování a vyhledejte jej."
   },
   "da-DK": {
+    "Wygląd": "Udseende",
     "Wyjście audio": "Lydudgang",
     "AutoConnect": "Forbind automatisk",
     "Szukanie plików WAV i MP3…": "Leder efter WAV- og MP3-filer...",
@@ -1616,6 +1765,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Sæt højttaleren i parringstilstand, og søg efter den."
   },
   "de-DE": {
+    "Wygląd": "Darstellung",
     "Wyjście audio": "Audioausgabe",
     "AutoConnect": "Automatisch verbinden",
     "Szukanie plików WAV i MP3…": "Auf der Suche nach WAV- und MP3-Dateien…",
@@ -1693,6 +1843,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Versetzen Sie den Lautsprecher in den Pairing-Modus und suchen Sie danach."
   },
   "el-GR": {
+    "Wygląd": "Εμφάνιση",
     "Wyjście audio": "Έξοδος ήχου",
     "AutoConnect": "Αυτόματη σύνδεση",
     "Szukanie plików WAV i MP3…": "Αναζήτηση αρχείων WAV και MP3…",
@@ -1770,6 +1921,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Θέστε το ηχείο σε λειτουργία σύζευξης και αναζητήστε το."
   },
   "en-GB": {
+    "Wygląd": "Appearance",
     "Wyjście audio": "Audio output",
     "AutoConnect": "AutoConnect",
     "Szukanie plików WAV i MP3…": "Looking for WAV and MP3 files…",
@@ -1847,6 +1999,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Put the speaker in pairing mode and search for it."
   },
   "es-ES": {
+    "Wygląd": "Apariencia",
     "Wyjście audio": "Salida de audio",
     "AutoConnect": "Conectar automáticamente",
     "Szukanie plików WAV i MP3…": "Buscando archivos WAV y MP3...",
@@ -1924,6 +2077,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Pon el altavoz en modo de emparejamiento y búscalo."
   },
   "fi-FI": {
+    "Wygląd": "Ulkoasu",
     "Wyjście audio": "Äänilähtö",
     "AutoConnect": "Yhdistä automaattisesti",
     "Szukanie plików WAV i MP3…": "Etsitään WAV- ja MP3-tiedostoja…",
@@ -2001,6 +2155,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Aseta kaiutin pariliitostilaan ja etsi se."
   },
   "fr-FR": {
+    "Wygląd": "Apparence",
     "Wyjście audio": "Sortie audio",
     "AutoConnect": "Connexion automatique",
     "Szukanie plików WAV i MP3…": "Vous recherchez des fichiers WAV et MP3…",
@@ -2078,6 +2233,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Mettez l'enceinte en mode d'appairage et recherchez-la."
   },
   "he-IL": {
+    "Wygląd": "מראה",
     "Wyjście audio": "פלט שמע",
     "AutoConnect": "חיבור אוטומטי",
     "Szukanie plików WAV i MP3…": "מחפש קבצי WAV ו-MP3...",
@@ -2155,6 +2311,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "הכניסו את הרמקול למצב צימוד וחפשו אותו."
   },
   "hu-HU": {
+    "Wygląd": "Megjelenés",
     "Wyjście audio": "Hangkimenet",
     "AutoConnect": "Automatikus csatlakozás",
     "Szukanie plików WAV i MP3…": "WAV és MP3 fájlok keresése…",
@@ -2232,6 +2389,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Állítsa a hangszórót párosítási módba, és keresse meg."
   },
   "id-ID": {
+    "Wygląd": "Tampilan",
     "Wyjście audio": "Keluaran audio",
     "AutoConnect": "Hubungkan otomatis",
     "Szukanie plików WAV i MP3…": "Mencari file WAV dan MP3…",
@@ -2309,6 +2467,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Letakkan speaker dalam mode berpasangan dan cari."
   },
   "it-IT": {
+    "Wygląd": "Aspetto",
     "Wyjście audio": "Uscita audio",
     "AutoConnect": "Connessione automatica",
     "Szukanie plików WAV i MP3…": "Ricerca di file WAV e MP3…",
@@ -2386,6 +2545,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Attiva la modalità di associazione e cerca l’altoparlante."
   },
   "nb-NO": {
+    "Wygląd": "Utseende",
     "Wyjście audio": "Lydutgang",
     "AutoConnect": "Koble til automatisk",
     "Szukanie plików WAV i MP3…": "Ser etter WAV- og MP3-filer...",
@@ -2463,6 +2623,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Sett høyttaleren i sammenkoblingsmodus og søk etter den."
   },
   "nl-NL": {
+    "Wygląd": "Weergave",
     "Wyjście audio": "Audio-uitgang",
     "AutoConnect": "Automatisch verbinden",
     "Szukanie plików WAV i MP3…": "Op zoek naar WAV- en MP3-bestanden…",
@@ -2540,6 +2701,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Zet de speaker in de koppelmodus en zoek ernaar."
   },
   "pl-PL": {
+    "Wygląd": "Wygląd",
     "Wyjście audio": "Wyjście audio",
     "AutoConnect": "Łącz automatycznie",
     "Szukanie plików WAV i MP3…": "Szukanie plików WAV i MP3…",
@@ -2617,6 +2779,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Włącz tryb parowania głośnika i wyszukaj go."
   },
   "pt-BR": {
+    "Wygląd": "Aparência",
     "Wyjście audio": "Saída de áudio",
     "AutoConnect": "Conectar automaticamente",
     "Szukanie plików WAV i MP3…": "Procurando por arquivos WAV e MP3…",
@@ -2694,6 +2857,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o alto-falante no modo de emparelhamento e procure-o."
   },
   "pt-PT": {
+    "Wygląd": "Aparência",
     "Wyjście audio": "Saída de áudio",
     "AutoConnect": "Ligar automaticamente",
     "Szukanie plików WAV i MP3…": "Procurando ficheiros WAV e MP3…",
@@ -2771,6 +2935,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o altifalante no modo de emparelhamento e procure-o."
   },
   "ro-RO": {
+    "Wygląd": "Aspect",
     "Wyjście audio": "Ieșire audio",
     "AutoConnect": "Conectare automată",
     "Szukanie plików WAV i MP3…": "Se caută fișiere WAV și MP3...",
@@ -2848,6 +3013,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Puneți difuzorul în modul de asociere și căutați-l."
   },
   "ru-RU": {
+    "Wygląd": "Оформление",
     "Wyjście audio": "Аудиовыход",
     "AutoConnect": "Автоподключение",
     "Szukanie plików WAV i MP3…": "Ищем файлы WAV и MP3…",
@@ -2925,6 +3091,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Переведите динамик в режим сопряжения и найдите его."
   },
   "sk-SK": {
+    "Wygląd": "Vzhľad",
     "Wyjście audio": "Zvukový výstup",
     "AutoConnect": "Pripojiť automaticky",
     "Szukanie plików WAV i MP3…": "Hľadajú sa súbory WAV a MP3...",
@@ -3002,6 +3169,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Prepnite reproduktor do režimu párovania a vyhľadajte ho."
   },
   "sv-SE": {
+    "Wygląd": "Utseende",
     "Wyjście audio": "Ljudutgång",
     "AutoConnect": "Anslut automatiskt",
     "Szukanie plików WAV i MP3…": "Letar efter WAV- och MP3-filer...",
@@ -3079,6 +3247,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Sätt högtalaren i parningsläge och sök efter den."
   },
   "tr-TR": {
+    "Wygląd": "Görünüm",
     "Wyjście audio": "Ses çıkışı",
     "AutoConnect": "Otomatik bağlan",
     "Szukanie plików WAV i MP3…": "WAV ve MP3 dosyaları aranıyor…",
@@ -3156,6 +3325,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Hoparlörü eşleştirme moduna getirin ve arayın."
   },
   "uk-UA": {
+    "Wygląd": "Вигляд",
     "Wyjście audio": "Аудіовихід",
     "AutoConnect": "Автопідключення",
     "Szukanie plików WAV i MP3…": "Пошук файлів WAV і MP3…",
@@ -3233,6 +3403,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Переведіть динамік у режим сполучення та знайдіть його."
   },
   "vi-VN": {
+    "Wygląd": "Giao diện",
     "Wyjście audio": "Đầu ra âm thanh",
     "AutoConnect": "Tự động kết nối",
     "Szukanie plików WAV i MP3…": "Đang tìm kiếm các tập tin WAV và MP3…",
@@ -3310,6 +3481,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "Đặt loa ở chế độ ghép nối và tìm kiếm nó."
   },
   "zh-CN": {
+    "Wygląd": "外观",
     "Wyjście audio": "音频输出",
     "AutoConnect": "自动连接",
     "Szukanie plików WAV i MP3…": "正在寻找 WAV 和 MP3 文件...",
@@ -3387,6 +3559,7 @@ const translations={
     "Włącz tryb parowania głośnika i wyszukaj go.": "将扬声器置于配对模式并搜索它。"
   },
   "zh-TW": {
+    "Wygląd": "外觀",
     "Wyjście audio": "音訊輸出",
     "AutoConnect": "自動連線",
     "Szukanie plików WAV i MP3…": "正在尋找 WAV 和 MP3 檔案...",
@@ -3645,6 +3818,7 @@ function render(next,changed){
   updateRows();
 }
 function updatePreset(){
+  skinSnapshot=null;
   if(!state)return;
   const id=el('station').value;
   const station=el('station').selectedOptions[0]?.textContent??'';
@@ -3885,6 +4059,7 @@ el('language').onchange=()=>{
 };
 el('language').replaceChildren(...supported.map(code=>new Option(languageNames[code],code)));
 applyLanguage();
+initSkins();
 refresh();refreshSounds().catch(()=>{});
 setInterval(()=>{if(!document.hidden){refresh();refreshSounds().catch(()=>{});}},2000);
 </script></html>"""

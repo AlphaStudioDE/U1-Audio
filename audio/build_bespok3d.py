@@ -1,3 +1,4 @@
+from build_service import service_bytes
 from pathlib import Path
 import argparse
 import hashlib
@@ -23,7 +24,7 @@ def main():
     docs.mkdir(exist_ok=True)
     shutil.copyfile(source / 'bespok3d.json', stage / 'manifest.json')
     shutil.copyfile(source / 'README.md', docs / 'README.md')
-    executable.write_bytes((source / 'u1-audio.py').read_bytes().replace(b'\r\n', b'\n'))
+    executable.write_bytes(service_bytes(source))
     executable.chmod(0o755)
     subprocess.run(['node', str(args.builder.resolve()), 'build', '--source', str(stage),
                     '--out', str(output), '--atom-repo', 'AlphaStudioDE/u1-audio'], check=True)

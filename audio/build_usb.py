@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import json
+from build_service import service_bytes
 from pathlib import Path
 import shutil
 import struct
@@ -162,7 +163,7 @@ def main():
     envelope_hashes = {p.name: digest(p) for p in stage.iterdir()
                        if p.is_file() and p.name not in ('update.img', 'rk-rom.img', 'stock-rkfw.txt')}
     old_header, old_rows = rkaf(stage / 'rk-rom.img')
-    payload = {AUDIO_PATH: ((source / 'u1-audio.py').read_bytes().replace(b'\r\n', b'\n'), 0o644),
+    payload = {AUDIO_PATH: (service_bytes(source), 0o644),
                 INIT_PATH: ((source / 'S98u1-audio').read_bytes().replace(b'\r\n', b'\n'), 0o755)}
     if args.paxx_addon:
         if args.variant != 'paxx':

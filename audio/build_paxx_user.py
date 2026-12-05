@@ -3,6 +3,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+from build_service import service_bytes
 from pathlib import Path
 import subprocess
 import sys
@@ -159,7 +160,7 @@ if ($action -eq 'install') { Start-Process ('http://' + $address + ':8766/') }
 
 
 def build(source, target):
-    code = (source / 'u1-audio.py').read_bytes().replace(b'\r\n', b'\n')
+    code = service_bytes(source)
     init = (source / 'S98u1-audio').read_text(encoding='utf-8')
     init = init.replace('set -eu', '# Managed by U1 Audio Paxx standalone installer\nset -eu')
     init = init.replace('/usr/share/fluid/u1-audio.py', '/userdata/u1-audio/standalone.py')

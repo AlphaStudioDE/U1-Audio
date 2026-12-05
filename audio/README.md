@@ -81,3 +81,17 @@ adapter and put the speaker in pairing mode. Select **Pair Bluetooth**,
 output. Output selection is for the running service session. Pairing and
 output switching were simulated, and physical adapter compatibility and
 playback still need testing.
+
+
+### Web panel appearance
+
+Use the appearance selector next to the language selector. U1 Audio Native is the default.
+The browser remembers its own selection. Studio Tape, Phosphor, Night Shift, Kiln,
+Shortwave, Contour and Vectorscope animate the panel in the browser. The visualizations
+respond to playback state and do not sample the audio. Warstwy, Studio Session and
+Light Circuit let you open the existing radio, chime and output controls from a scene.
+The same controls also work with the navigation buttons when WebGL is unavailable.
+
+When running directly from this source tree, keep the adjacent `skins` directory.
+The distribution builders embed these assets in the installed service for offline use.
+Three.js loads only in Warstwy and Studio Session. Its MIT license accompanies the library.

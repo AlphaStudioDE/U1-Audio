@@ -35,7 +35,7 @@ def verify(tmp):
             page.wait_for_function('!!state')
             assert page.input_value('#skin') == 'native'
             initial = page.locator('#skin option').evaluate_all('(opts)=>opts.map(o=>o.value)')
-            assert len(initial) == 11
+            assert len(initial) == 12 and 'waterfall' in initial
             for skin in initial[1:]:
                 page.select_option('#skin', skin)
                 frame = page.frame_locator('iframe')
@@ -67,6 +67,32 @@ def verify(tmp):
             assert audio.radio and audio.settings['start']=='double'
             page.select_option('#skin','native')
             assert not page.locator('iframe').count()
+            # A shared skin link must follow a subsequent manual selection on reload.
+            page.goto(f'http://127.0.0.1:{server.server_port}/#skin=waterfall')
+            page.reload()
+            assert page.input_value('#skin') == 'waterfall'
+            page.select_option('#skin','circuit')
+            page.reload()
+            assert page.input_value('#skin') == 'circuit'
+            page.set_viewport_size({'width':320,'height':640})
+            scene = page.frame_locator('iframe')
+            scene.locator('button').first.wait_for()
+            for code in page.locator('#language option').evaluate_all('(opts)=>opts.map(o=>o.value)'):
+                page.select_option('#language',code)
+                page.wait_for_function("""()=>{
+                  const tags=Array.from(document.querySelector('iframe').contentDocument.querySelectorAll('button'));
+                  return tags.length===3 && tags.every((b,i)=>b.textContent===sceneButtons[i].textContent)
+                }""")
+                assert scene.locator('button').evaluate_all("""buttons=>{
+                  let end=0;
+                  return buttons.every(button=>{
+                    const box=button.getBoundingClientRect();
+                    const fits=box.left>=end && box.right<=button.ownerDocument.documentElement.clientWidth+1;
+                    end=box.right;
+                    return fits;
+                  })
+                }"""), code
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), code
             assert not errors, errors
             browser.close()
     finally:
@@ -77,5 +103,5 @@ def verify(tmp):
 if __name__ == '__main__':
     with TemporaryDirectory() as directory:
         verify(Path(directory))
-    print('Packaged panel and all eleven appearances passed.')
+    print('Packaged panel and all twelve appearances passed.')
 

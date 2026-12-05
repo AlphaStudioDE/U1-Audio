@@ -1394,7 +1394,7 @@ button,select,input[type=search]{min-height:44px;padding:.55rem .85rem;color:var
 select,option,input[type=search]{background:#111c23;color:#f5f8fa}
 select,input[type=range],input[type=search]{flex:1}
 input[type=search]{min-width:8rem}
-input::placeholder{color:var(--muted);opacity:1}
+input::placeholder{color:#bdcbd3;opacity:1}
 input[type=checkbox]{width:21px;height:21px;margin:0;cursor:pointer}
 button{cursor:pointer;margin-block:.15rem;font-weight:550}
 button:hover:enabled{border-color:var(--accent)}
@@ -1472,7 +1472,7 @@ h2[data-icon]::before{color:var(--accent)}
 /* Bundled skins share the same controls, API and translation keys. */
 header,.cardHeading,.panelOptions{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
 header h1,.cardHeading h2{margin:0}
-.panelOptions label{margin:0}
+.panelOptions{min-width:0;max-width:100%}.panelOptions label{min-width:0;max-width:100%;margin:0}
 [hidden]{display:none!important}
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem}
 main>section{min-width:0;margin:0}
@@ -1493,6 +1493,7 @@ html[data-skin="night"]{--surface:#222231;--page:#181822;--ink:#f2effa;--accent:
 html[data-skin="kiln"]{--surface:#faf7ef;--page:#ece7de;--ink:#252321;--accent:#963518}
 html[data-skin="shortwave"]{--surface:#2d2c22;--page:#22221b;--ink:#f7edd1;--accent:#ffcb70}
 html[data-skin="contour"]{--surface:#242034;--page:#1a1725;--ink:#f5eefe;--accent:#e6a8ff}
+html[data-skin="waterfall"]{--surface:#103640;--page:#071e2c;--ink:#e0fff8;--accent:#77e9db}
 html[data-skin="vector"]{--surface:#f5f9fa;--page:#e5edf1;--ink:#132b37;--accent:#006a86}
 html[data-skin="layers"]{--surface:#1a2c31;--page:#101b22;--ink:#effbea;--accent:#a1ffe0}
 html[data-skin="studio"]{--surface:#44392f;--page:#332c25;--ink:#fff1dc;--accent:#ffbe76}
@@ -1509,6 +1510,7 @@ html:not([data-skin=native]) body{background:var(--page);max-width:70rem}
 html:not([data-skin=native]) section,html:not([data-skin=native]) dialog{background:var(--surface)}
 html:not([data-skin=native]) .player{background:var(--page)}
 html:not([data-skin=native]) button{color:#eef5f8}
+html:not([data-skin=native]) button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--accent)}
 html:not([data-skin=native]) #playerToggle{color:var(--page)}
 html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]){--muted:#45535a}
 html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth,#radio,#usbOk,#importSounds):enabled{color:white}
@@ -1559,7 +1561,7 @@ const el=id=>document.getElementById(id);
 // Keep translations local to the web UI; API identifiers remain unchanged.
 // English, Italian and Polish web localization contributed by ubaccu (Bottega3DLab).
 // Add a bundled skin here, then scope its CSS to html[data-skin="its-id"].
-const skins=new Map(Object.entries({"native": "U1 Audio Native", "tape": "Studio Tape", "phosphor": "Phosphor", "night": "Night Shift", "kiln": "Kiln", "shortwave": "Shortwave", "contour": "Contour", "vector": "Vectorscope", "layers": "Warstwy", "studio": "Studio Session", "circuit": "Light Circuit"}));
+const skins=new Map(Object.entries({"native": "U1 Audio Native", "tape": "Studio Tape", "phosphor": "Phosphor", "night": "Night Shift", "kiln": "Kiln", "shortwave": "Shortwave", "contour": "Contour", "waterfall": "Waterfall", "vector": "Vectorscope", "layers": "Warstwy", "studio": "Studio Session", "circuit": "Light Circuit"}));
 const spatialSkins=new Set(['layers','studio','circuit']);
 const destinations=['.radioGroup','.eventsCard','.output'];
 let skinSnapshot=null, sourceSlot=null, currentCard=null, eventIndex=0, skinVisible=true;
@@ -1632,10 +1634,16 @@ function initSkins(){
   for(const [id,title] of skins)select.add(new Option(title,id));
   let saved;
   try{saved=localStorage.getItem('u1-audio-skin');}catch{}
-  applySkin(saved);
+  const linked=new URLSearchParams(location.hash.slice(1)).get('skin');
+  applySkin(skins.has(linked)?linked:saved);
   el('skinOption').hidden=skins.size<2;
   select.onchange=()=>{
     applySkin(select.value);
+    const link=new URLSearchParams(location.hash.slice(1));
+    if(link.has('skin')){
+      link.set('skin',select.value);
+      history.replaceState(null,'','#'+link.toString());
+    }
     try{localStorage.setItem('u1-audio-skin',select.value);}catch{}
   };
 }

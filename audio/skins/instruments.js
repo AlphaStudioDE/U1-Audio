@@ -10,6 +10,7 @@ const mode = [
   "shortwave",
   "contour",
   "vector",
+  "waterfall",
 ].indexOf(api.skin);
 let t = 0,
   last = 0,
@@ -329,6 +330,60 @@ function vector() {
     txt(id ? "MID   /   SIDE" : "L   /   R", cx - 232, 25, 12, "#b1dae1");
   }
 }
+// Each ridge keeps a measured spectrum and its arrival time. Perspective narrows
+// the older ridges, while silence leaves space behind a short chime.
+const waterfallRows = [];
+const waterfallDuration = 4200;
+let lastWaterfallFrame;
+function waterfall(now, frame) {
+  while (waterfallRows.length && now-waterfallRows[0].at>=waterfallDuration)
+    waterfallRows.shift();
+  if (frame !== lastWaterfallFrame && frame.level > 0) {
+    waterfallRows.push({at:now, bands:frame.bands});
+  }
+  lastWaterfallFrame=frame;
+
+  const background=g.createLinearGradient(0,0,0,270);
+  background.addColorStop(0,"#041726");
+  background.addColorStop(.58,"#0a3849");
+  background.addColorStop(1,"#072432");
+  rect(0,0,1100,270,background);
+  const xAt=(u,d)=>550+(u-.5)*(1010-420*d)+55*d;
+  const yAt=d=>232-174*d;
+  for(let n=0;n<=8;n++){
+    const u=n/8;
+    line(xAt(u,0),yAt(0),xAt(u,1),yAt(1),"#285261",.8);
+  }
+  for(let n=0;n<=4;n++){
+    const d=n/4;
+    line(xAt(0,d),yAt(d),xAt(1,d),yAt(d),"#2b5361",.8);
+  }
+  // Oldest to newest for natural occlusion.
+  for(const row of waterfallRows){
+    const age=(now-row.at)/waterfallDuration;
+    const d=1-(1-age)**1.45;
+    const points=Array.from(row.bands,(value,j)=>[
+      xAt(j/(row.bands.length-1),d),yAt(d)-value*(102-56*d)
+    ]);
+    const base=yAt(d);
+    polyFill(points,base,d);
+    path(points,`hsl(${174+35*d} 76% ${88-49*d}%)`,1.7-.85*d);
+  }
+  txt("WATERFALL  /  Hz",32,26,13,"#b5eae9");
+  for(const hz of [32,125,500,2000,8000,16000]){
+    const x=xAt(Math.log(hz/32)/Math.log(500),0);
+    txt(hz>=1000?hz/1000+"k":String(hz),x-8,254,12,"#a4ced2");
+  }
+}
+function polyFill(points,baseline,depth){
+  g.beginPath();
+  g.moveTo(points[0][0],baseline);
+  for(const [x,y] of points)g.lineTo(x,y);
+  g.lineTo(points[points.length-1][0],baseline);
+  g.closePath();
+  g.fillStyle=`hsl(${181+26*depth} 61% ${24-13*depth}%)`;
+  g.fill();
+}
 function draw() {
   [tape, scope, deck, kiln, shortwave, contour, vector][mode]();
 }
@@ -339,6 +394,12 @@ function tick(now) {
   if (!api.visible() || now - last < 50) return;
   const live = api.read();
   const next = AudioMeter.frame;
+  if(api.skin==="waterfall"){
+    if(api.reduced() && now-last<250)return;
+    if(waterfallRows.length || lastWaterfallFrame!==next)waterfall(now,next);
+    last=now;
+    return;
+  }
   const animated = next.level > 0 && !api.reduced();
   if (!animated && previousSnapshot === live && signal === next) return;
   previousSnapshot = live;

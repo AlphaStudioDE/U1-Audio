@@ -34,6 +34,14 @@ function resize() {
   canvas.width = w * d;
   canvas.height = h * d;
   g.setTransform(d, 0, 0, d, 0, 0);
+  // Labels sit on the three gate centres at z=24. Reserve space between
+  // neighbours and at the viewport edges, including for longer translations.
+  const spacing = Math.min(w * 1.03, h * 1.23) * 8 / 24;
+  const maxWidth = Math.min(spacing, w - 2 * spacing) - 6;
+  for (const tag of tags) {
+    tag.style.maxWidth = Math.max(1, maxWidth) + "px";
+    tag.style.overflowWrap = "anywhere";
+  }
 }
 onresize = resize;
 resize();

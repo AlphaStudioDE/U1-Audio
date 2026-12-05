@@ -1417,7 +1417,7 @@ dialog p:last-of-type{margin-bottom:0}
 }
 #usbCursor{position:fixed;pointer-events:none;z-index:2147483647;width:13px;height:13px;
 border:2px solid white;border-radius:50%;box-shadow:0 0 0 2px #111;transform:translate(-50%,-50%)}
-header #language{flex:0 1 13rem}
+
 header h1{letter-spacing:-.035em}
 section,dialog{box-shadow:0 4px 18px #0002}
 section h2{font-size:1.16rem}
@@ -1518,7 +1518,7 @@ html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) :is(#pairBluetooth
 
 html[data-skin=layers] body{max-width:none;margin:0;padding:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#0d191e}
 html[data-skin=layers] header{flex:none;gap:.45rem;padding:.4rem max(.7rem,env(safe-area-inset-right)) .4rem max(.7rem,env(safe-area-inset-left));border-bottom:1px solid #335259;background:#112228}
-html[data-skin=layers] main{display:none}
+html[data-skin=layers][data-board-ready] main{display:none}
 html[data-skin=layers] #skinHost{margin:0;position:relative;isolation:isolate;overflow:hidden;flex:1;min-height:0;display:flex;flex-direction:column;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:radial-gradient(ellipse at 42% 34%,#294548 0%,#13272a 48%,#101d23 88%)}
 .layerWorld{position:relative;flex:1;min-height:0;overflow:hidden;perspective:1500px;isolation:isolate}
 .layerWorld::before{content:"";position:absolute;inset:42% -20% -25%;transform:rotateX(67deg);background:repeating-linear-gradient(90deg,transparent 0 49px,#80dad92c 50px),repeating-linear-gradient(0deg,transparent 0 49px,#80dad92c 50px);pointer-events:none}
@@ -1543,13 +1543,22 @@ html[data-skin=layers] #sceneDock{display:none}
 html[data-skin=layers] #status:empty{display:none}
 .layerPlane .layerTools{flex:none;padding:.25rem .7rem}
 .layerContents{min-width:0}
-@media(max-width:640px) and (orientation:portrait){
+@media(max-width:640px){
  html[data-skin=layers] header h1{font-size:1.35rem}
  html[data-skin=layers] .panelOptions{gap:.3rem;flex-wrap:nowrap}
- .layerWorld .layerPlane:not(.entered){width:94%;height:30.5%;left:1.5%;top:1.5%;transform:rotateY(-6deg) rotateX(2deg)}
- .layerWorld .layerPlane:nth-child(2):not(.entered){left:3%;top:34.2%}
- .layerWorld .layerPlane:nth-child(3):not(.entered){left:4.5%;top:66.8%}
- .layerPlane .layerEnter{gap:.25rem}.layerContents .output label{width:100%}
+ html[data-skin=layers] #skinHost{overflow:auto}
+ .layerWorld{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));min-height:145px;perspective:none;isolation:auto}
+ .layerWorld::before{display:none}
+ .layerWorld .layerPlane:not(.entered){position:relative;inset:auto;width:auto;height:auto;min-width:0;min-height:0;margin:6px;transform:none}
+ .layerWorld[data-open] .layerPlane:not(.entered){display:none}
+ .layerWorld .layerPlane.entered{position:relative;grid-area:1/1/-1/-1;min-height:0;transform:none}
+ .layerBands{height:.85rem;margin:0}.layerPlane .layerEnter{gap:.25rem}.layerContents .output label{width:100%}
+}
+@media(max-width:640px) and (orientation:portrait){
+ .layerWorld{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(3,minmax(0,1fr));min-height:250px}
+ .layerWorld .layerPlane:not(.entered){margin-inline:2% 5%}
+ .layerWorld .layerPlane:nth-child(2):not(.entered){margin-inline:3.5%}
+ .layerWorld .layerPlane:nth-child(3):not(.entered){margin-inline:5% 2%}
 }
 @media(max-height:500px){
  html[data-skin=layers] header h1{font-size:1.2rem}
@@ -1557,7 +1566,19 @@ html[data-skin=layers] #status:empty{display:none}
  .layerBands{height:.8rem;margin:0}
 }
 @media(prefers-reduced-motion:reduce){.layerPlane{transition:none}}
-</style><header><h1>U1 Audio</h1><div class="panelOptions"><label id="skinOption" hidden><span data-i18n="Wygląd"></span><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
+header{flex-wrap:nowrap}
+header h1{white-space:nowrap}
+header .panelOptions{flex-wrap:nowrap;gap:.35rem}
+header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
+@media(max-width:640px){
+ header{gap:.35rem}
+ html[data-skin] header h1{font-size:clamp(1rem,4.4vw,1.35rem)}
+ header .panelOptions{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);width:min(100%,16rem);flex:0 1 16rem}
+ header .panelOptions select{width:100%;padding-inline:.35rem;min-height:2.5rem}
+ header .panelOptions:has(#skinOption[hidden]){display:flex;justify-content:flex-end}
+ header #skinOption[hidden]+#language{width:auto}
+}
+</style><header><h1>U1 Audio</h1><div class="panelOptions"><label id="skinOption" hidden><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
 <div id="skinHost" hidden></div><nav id="sceneNav" hidden></nav><button id="sceneBack" data-i18n="Wstecz" hidden>Back</button><div id="sceneDock"></div>
 <section class="output"><div><h2 data-icon="speaker" data-i18n="Wyjście audio">Audio output</h2>
 <strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
@@ -1624,6 +1645,7 @@ function placeInLayer(node,parent){
   node.replaceWith(slot);parent.append(node);layerSlots.push([slot,node]);
 }
 function leaveLayers(){
+  delete document.documentElement.dataset.boardReady;
   if(!layerWorld)return;
   for(const [slot,node] of layerSlots.reverse())slot.replaceWith(node);
   layerSlots.length=layerPlanes.length=0;layerWorld=null;layerActive=-1;
@@ -1670,6 +1692,7 @@ function mountLayers(){
   });
   for(const node of [el('status'),el('usbInputs')])placeInLayer(node,host);
   refreshLayerLabels();enterLayer(-1);
+  document.documentElement.dataset.boardReady="";
 }
 document.addEventListener('keydown',e=>{
   if(layerWorld&&layerActive>=0&&e.key==='Escape'&&!document.querySelector('dialog[open]')){
@@ -3815,6 +3838,7 @@ function applyLanguage(){
   document.documentElement.lang=language;
   document.documentElement.dir=language==='he-IL'?'rtl':'ltr';
   el('language').value=language;
+  el('skin').setAttribute('aria-label',t('Wygląd'));
   el('language').setAttribute('aria-label',t('Język'));
   for(const node of document.querySelectorAll('[data-i18n]'))node.textContent=t(node.dataset.i18n);
   for(const node of document.querySelectorAll('[data-i18n-placeholder]')){

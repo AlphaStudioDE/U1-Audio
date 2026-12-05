@@ -95,4 +95,4 @@ The same controls also work with the navigation buttons when WebGL is unavailabl
 
 When running directly from this source tree, keep the adjacent `skins` directory.
 The distribution builders embed these assets in the installed service for offline use.
-Three.js loads only in Warstwy and Studio Session. Its MIT license accompanies the library.
+Warstwy uses interactive CSS 3D surfaces. Open each surface to operate its controls inside the board. Three.js loads only in Studio Session. Its MIT license accompanies the library.

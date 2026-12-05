@@ -38,9 +38,31 @@ def verify(tmp):
             assert len(initial) == 12 and 'waterfall' in initial
             for skin in initial[1:]:
                 page.select_option('#skin', skin)
+                if skin == 'layers':
+                    for width in (320,390,1100):
+                        page.set_viewport_size({'width':width,'height':750})
+                        for index,key in enumerate(('#query','#importSounds','#openBluetooth')):
+                            page.locator('.layerEnter').nth(index).click()
+                            plane=page.locator('.layerPlane.entered')
+                            assert plane.locator(key).is_visible()
+                            assert not page.locator('main').is_visible()
+                            if index==0:
+                                plane.locator('#query').fill('Jazz')
+                                assert plane.locator('#playerToggle').count()==1
+                            if index==1:
+                                plane.locator('#start').select_option('alarm')
+                                page.wait_for_function("state.start==='alarm'")
+                            if index==2:
+                                plane.locator('#openBluetooth').click()
+                                assert page.locator('#skinHost #bluetoothDialog').is_visible()
+                                page.click('#closeBluetooth')
+                            plane.locator('.layerTools button').click()
+                        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                    page.locator('.layerEnter').first.click()
+                    continue
                 frame = page.frame_locator('iframe')
                 frame.locator('canvas').wait_for()
-                if skin in ('layers','studio','circuit'):
+                if skin in ('studio','circuit'):
                     page.wait_for_function("typeof document.querySelector('iframe').contentWindow.openDevice==='function'")
                     page.locator('#sceneNav button').nth(1).click()
                     assert page.locator('#sceneDock #start').count() == 1

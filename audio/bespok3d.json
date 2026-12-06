@@ -1,7 +1,7 @@
 {
   "name": "u1-audio",
   "title": "U1 Audio",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "AlphaStudioDE",
   "publisher": "AlphaStudioDE",
   "description": "USB Audio Class chimes for print start, completion, pause and errors, with Radio Browser search, countries and favorites.",

@@ -72,6 +72,35 @@ bottom right. The link appears after the Audio service responds. After stopping
 the service, remove its files explicitly with
 `u1-audio --fluidd-root /home/lava/fluidd --remove-fluidd-shortcut`.
 
+## USB input and output selection
+
+The Audio panel lists playback and capture endpoints separately. Select **Auto** to
+use the first available USB device in that direction, or select a specific device.
+Radio, print notifications and chime previews share the selected output. The
+microphone test reads a short sample in RAM. Stop other microphone listeners
+before testing if they hold the capture device exclusively.
+
+Native Fluid and Voice LAB can read **GET /state**. Arrays `audio_inputs` and
+`audio_outputs` contain `id`, `name`, `port`, `device` and the current ALSA
+`pcm`. POST JSON to **/command**, for example
+`{"action":"set","key":"audio_in","value":"<id from audio_inputs>"}`.
+Use `audio_out` for playback or an empty string for Auto. Read
+`resolved_input.pcm` immediately before capture and `output_pcm` before
+playback. A null result means the selected route is unavailable.
+`resolved_usb_output` reports the USB route even when Bluetooth is active.
+Use `{"action":"check_input"}` to test capture without saving audio. Success
+returns `device`, `frames` and `sample_rate`. If another process holds the
+microphone exclusively, the service returns `busy: true` and the PCM name.
+Manual USB selections persist across restarts. On disconnect they remain selected
+until the device returns or the user changes the setting. Bluetooth takes
+precedence for playback. **Use USB** returns to the saved USB route.
+
+On a physical U1, Radio 357 and a chime preview used the Jieli playback endpoint
+(`plughw:1,0`). During radio playback the Nor-Tec microphone (`plughw:0,0`)
+returned 400 frames at 16 kHz. These checks used a temporary service instance.
+Index changes, disconnect/reconnect and Bluetooth routing were regression-tested
+with simulated devices.
+
 ## Bluetooth speaker output
 
 On U1, the Bluetooth panel uses the system BlueZ service, Python `dbus-next`,

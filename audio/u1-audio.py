@@ -330,13 +330,57 @@ def print_event(before, after):
     return {'complete': 'complete', 'paused': 'pause'}.get(state)
 
 
-def usb_pcm_devices(direction, root=Path('/proc/asound')):
+def alsa_text(path):
+    try:
+        return path.read_text(errors='replace').strip()
+    except OSError:
+        return ''
+
+
+def usb_endpoints(direction, root=Path('/proc/asound'), sound=Path('/sys/class/sound')):
+    devices = []
     for card in sorted(root.glob('card[0-9]*')):
         if not re.fullmatch(r'card[0-9]+', card.name) or not (card / 'usbid').is_file():
             continue
+        vidpid = alsa_text(card / 'usbid')
+        path = (sound / card.name).resolve()
+        usb = next((p for p in path.parents if (p / 'idVendor').is_file()), None)
+        serial = alsa_text(usb / 'serial') if usb else ''
+        location = ''
+        if usb:
+            # Drop the dynamic USB bus number, retain the controller and hub port chain.
+            bus = next((p for p in usb.parents if re.fullmatch(r'usb[0-9]+', p.name)), None)
+            if bus:
+                location = str(bus.parent) + '/' + alsa_text(usb / 'devpath')
+        model = alsa_text(usb / 'product') if usb else ''
+        maker = alsa_text(usb / 'manufacturer') if usb else ''
+        label = ' '.join(x for x in (maker if maker.lower() not in model.lower() else '', model) if x)
         for pcm in sorted(card.glob(f'pcm*{direction}')):
-            if match := re.fullmatch(rf'pcm([0-9]+){direction}', pcm.name):
-                yield f'plughw:{card.name[4:]},{match[1]}'
+            match = re.fullmatch(rf'pcm([0-9]+){direction}', pcm.name)
+            if not match:
+                continue
+            identity = json.dumps([vidpid, serial or location, direction, match[1]])
+            key = hashlib.sha256(identity.encode()).hexdigest() if vidpid and (serial or location) else ''
+            port_key = hashlib.sha256(json.dumps([vidpid, location, direction, match[1]]).encode()).hexdigest() if location else ''
+            devices.append(dict(id=key, port_id=port_key, name=label or alsa_text(card / 'id') or vidpid or 'USB',
+                                pcm=f'plughw:{card.name[4:]},{match[1]}', port=location.rsplit('/',1)[-1],
+                                device=int(match[1])))
+    ids = [row['id'] for row in devices]
+    for row in devices:
+        if ids.count(row['id']) > 1:
+            row['id'] = row['port_id']
+    return devices
+
+
+def usb_pcm_devices(direction, root=Path('/proc/asound')):
+    return (row['pcm'] for row in usb_endpoints(direction, root))
+
+
+def resolve_endpoint(devices, selected):
+    if not selected:
+        return next(iter(devices), None)
+    matches = [d for d in devices if selected in (d['id'], d.get('port_id'))]
+    return matches[0] if len(matches) == 1 else None
 
 
 def usb_pcm(root=Path('/proc/asound')):
@@ -824,7 +868,7 @@ class Audio:
         self.usb_import = UsbImport(self.sounds)
         self.bluetooth = BluetoothOutput()
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.settings = dict(DEFAULTS, volume=55, radio_volume=35, station='357', reconnect_address='')
+        self.settings = dict(DEFAULTS, volume=55, radio_volume=35, station='357', reconnect_address='', audio_in='', audio_out='')
         self.favorites = {}
         try:
             saved = json.loads((data / 'settings.json').read_text())
@@ -857,6 +901,12 @@ class Audio:
         self.found = {}
         self.catalog = {'status': 'idle', 'ticket': 0}
         self.catalog_busy = False
+
+    def output_pcm(self):
+        if self.bluetooth.address or not self.settings['audio_out']:
+            return self.bluetooth.pcm()
+        endpoint = resolve_endpoint(usb_endpoints('p'), self.settings['audio_out'])
+        return endpoint['pcm'] if endpoint else None
 
     def select_output(self, address, name=None):
         self.bluetooth.name = name if address else None
@@ -891,6 +941,8 @@ class Audio:
             stop.wait(15)
 
     def valid(self, key, value):
+        if key in ('audio_in', 'audio_out'):
+            return isinstance(value, str) and (not value or bool(re.fullmatch('[a-f0-9]{64}', value)))
         if key == 'reconnect_address':
             return isinstance(value, str) and (not value or bool(re.fullmatch(self.bluetooth.ADDRESS, value)))
         if key in EVENTS:
@@ -931,7 +983,7 @@ class Audio:
         self.preview_event = ''
 
     def play(self, kind, source, volume):
-        pcm = self.bluetooth.pcm()
+        pcm = self.output_pcm()
         if not pcm:
             self.notice = 'no_speaker'
             return False
@@ -993,14 +1045,19 @@ class Audio:
                 self.retry_at = time.monotonic() + 5
 
     def snapshot(self):
-        return self.settings | dict(radio=self.radio, playing=self.kind or '',
+        inputs, outputs = usb_endpoints('c'), usb_endpoints('p')
+        source = resolve_endpoint(inputs, self.settings['audio_in'])
+        sink = resolve_endpoint(outputs, self.settings['audio_out'])
+        output_pcm = self.bluetooth.pcm() if self.bluetooth.address else sink['pcm'] if sink else None
+        return self.settings | dict(audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
+                                    resolved_usb_output=sink, output_pcm=output_pcm, radio=self.radio, playing=self.kind or '',
                                     active_station=self.selected['id'] if self.selected else self.settings['station'],
                                     favorites=list(self.favorites),
-                                    speaker=self.bluetooth.pcm() is not None, notice=self.notice,
+                                    speaker=output_pcm is not None, notice=self.notice,
                                     bluetooth_output=self.bluetooth.address,
                                     bluetooth_name=self.bluetooth.name,
                                     active_name=self.selected['name'] if self.selected else STATIONS[self.settings['station']][0],
-                                    microphones=usb_microphones(), usb_inputs=usb_input_devices(),
+                                    microphones=[row['pcm'] for row in inputs], usb_inputs=usb_input_devices(),
                                     usb_import=self.usb_import.snapshot(),
                                     preview_event=self.preview_event if self.process and self.process.poll() is None else '',
                                     stations=[{'id': key, 'name': station[0]}
@@ -1067,7 +1124,15 @@ class Audio:
                 self.selected = None
             if command['key'] == 'reconnect_address':
                 raise ValueError('Use the Bluetooth panel')
-            self.save(command['key'], command.get('value'))
+            key, value = command['key'], command.get('value')
+            if key in ('audio_in', 'audio_out') and value:
+                if not resolve_endpoint(usb_endpoints('c' if key == 'audio_in' else 'p'), value):
+                    raise ValueError('USB endpoint unavailable')
+            changed = self.settings.get(key) != value
+            self.save(key, value)
+            if key == 'audio_out' and changed and not self.bluetooth.address:
+                self.stop_child()
+                self.retry_at = 0
         elif action == 'preview' and command.get('event') in EVENTS:
             event = command['event']
             if self.preview_event == event and self.process and self.process.poll() is None:
@@ -1084,7 +1149,7 @@ class Audio:
                 row = self.found.get(station) or self.favorites.get(station)
                 if not builtin and not row and (not self.selected or self.selected['id'] != station):
                     raise ValueError('Unknown radio station')
-            if enabled and self.bluetooth.pcm() is None:
+            if enabled and self.output_pcm() is None:
                 self.notice = 'no_speaker'
                 return
             if 'station' in command:
@@ -1328,6 +1393,20 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/bluetooth':
                 self.reply(200, self.bluetooth_command(command))
                 return
+            if command.get('action') == 'check_input':
+                audio = self.server.audio
+                with audio.lock:
+                    source = resolve_endpoint(usb_endpoints('c'), audio.settings['audio_in'])
+                if source is None:
+                    raise ValueError('USB input unavailable')
+                try:
+                    sample = check_microphone(source['pcm'])
+                except OSError as exc:
+                    if exc.errno != errno.EBUSY:
+                        raise
+                    sample = {'busy': True, 'device': source['pcm']}
+                self.reply(200, sample)
+                return
             with self.server.audio.lock:
                 if command.get('action') == 'catalog':
                     snapshot = self.server.audio.catalog_command(command)
@@ -1448,6 +1527,7 @@ dialog progress{height:1rem}
 
 .output,.player{display:flex;align-items:center;gap:1rem}
 .output{justify-content:space-between;flex-wrap:wrap;margin:1rem 0}
+.output>div,.output label,.output select{min-width:0;max-width:100%}
 .output h2{font-size:.95rem;color:var(--muted);margin-bottom:.15rem}
 .output strong,.player strong{font-size:1.3rem}
 #autoState,#playState{color:var(--muted);font-size:.9rem}
@@ -1581,7 +1661,7 @@ header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
 </style><header><h1>U1 Audio</h1><div class="panelOptions"><label id="skinOption" hidden><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
 <div id="skinHost" hidden></div><nav id="sceneNav" hidden></nav><button id="sceneBack" data-i18n="Wstecz" hidden>Back</button><div id="sceneDock"></div>
 <section class="output"><div><h2 data-icon="speaker" data-i18n="Wyjście audio">Audio output</h2>
-<strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
+<label><span data-i18n="Wejście audio"></span><select id="audio_in"></select></label><button id="checkInput" type="button" data-i18n="Test mikrofonu"></button> <output id="inputResult" aria-live="polite"></output><label><span data-i18n="Wyjście audio"></span><select id="audio_out"></select></label><strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
 <main><div class="radioGroup"><section class="radioCard"><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
 <div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
 <div><strong id="nowPlaying"></strong><div id="playState"></div></div><div class="nativeMeter" aria-hidden="true"><div>L <i></i></div><div>R <i></i></div></div></div>
@@ -1852,7 +1932,12 @@ const translations={
     "Wybrano Bluetooth.": "Vybrán Bluetooth výstup.",
     "Wybrano USB.": "Vybrán USB výstup.",
     "Operacja Bluetooth nie powiodła się.": "Operace Bluetooth se nezdařila.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Přepněte reproduktor do režimu párování a vyhledejte jej."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Přepněte reproduktor do režimu párování a vyhledejte jej.",
+    "Wejście audio": "Zvukový vstup",
+    "Test mikrofonu": "Test mikrofonu",
+    "Automatycznie": "Automaticky",
+    "Odłączono": "Odpojeno",
+    "Inna aplikacja używa mikrofonu.": "Mikrofon používá jiná aplikace."
   },
   "da-DK": {
     "Wygląd": "Udseende",
@@ -1930,7 +2015,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth-udgang valgt.",
     "Wybrano USB.": "USB-udgang valgt.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth-handling mislykkedes.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Sæt højttaleren i parringstilstand, og søg efter den."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Sæt højttaleren i parringstilstand, og søg efter den.",
+    "Wejście audio": "Lydindgang",
+    "Test mikrofonu": "Test mikrofon",
+    "Automatycznie": "Automatisk",
+    "Odłączono": "Frakoblet",
+    "Inna aplikacja używa mikrofonu.": "En anden app bruger mikrofonen."
   },
   "de-DE": {
     "Wygląd": "Darstellung",
@@ -2008,7 +2098,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth-Ausgang ausgewählt.",
     "Wybrano USB.": "USB-Ausgang ausgewählt.",
     "Operacja Bluetooth nie powiodła się.": "Der Bluetooth-Vorgang ist fehlgeschlagen.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Versetzen Sie den Lautsprecher in den Pairing-Modus und suchen Sie danach."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Versetzen Sie den Lautsprecher in den Pairing-Modus und suchen Sie danach.",
+    "Wejście audio": "Audioeingang",
+    "Test mikrofonu": "Mikrofon testen",
+    "Automatycznie": "Automatisch",
+    "Odłączono": "Getrennt",
+    "Inna aplikacja używa mikrofonu.": "Eine andere Anwendung verwendet das Mikrofon."
   },
   "el-GR": {
     "Wygląd": "Εμφάνιση",
@@ -2086,7 +2181,12 @@ const translations={
     "Wybrano Bluetooth.": "Επιλέχθηκε η έξοδος Bluetooth.",
     "Wybrano USB.": "Επιλέχθηκε η έξοδος USB.",
     "Operacja Bluetooth nie powiodła się.": "Η λειτουργία Bluetooth απέτυχε.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Θέστε το ηχείο σε λειτουργία σύζευξης και αναζητήστε το."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Θέστε το ηχείο σε λειτουργία σύζευξης και αναζητήστε το.",
+    "Wejście audio": "Είσοδος ήχου",
+    "Test mikrofonu": "Δοκιμή μικροφώνου",
+    "Automatycznie": "Αυτόματα",
+    "Odłączono": "Αποσυνδέθηκε",
+    "Inna aplikacja używa mikrofonu.": "Το μικρόφωνο χρησιμοποιείται από άλλη εφαρμογή."
   },
   "en-GB": {
     "Wygląd": "Appearance",
@@ -2164,7 +2264,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth output selected.",
     "Wybrano USB.": "USB output selected.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth operation failed.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Put the speaker in pairing mode and search for it."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Put the speaker in pairing mode and search for it.",
+    "Wejście audio": "Audio input",
+    "Test mikrofonu": "Test microphone",
+    "Automatycznie": "Auto",
+    "Odłączono": "Disconnected",
+    "Inna aplikacja używa mikrofonu.": "Another application is using the microphone."
   },
   "es-ES": {
     "Wygląd": "Apariencia",
@@ -2242,7 +2347,12 @@ const translations={
     "Wybrano Bluetooth.": "Salida Bluetooth seleccionada.",
     "Wybrano USB.": "Salida USB seleccionada.",
     "Operacja Bluetooth nie powiodła się.": "La operación de Bluetooth falló.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Pon el altavoz en modo de emparejamiento y búscalo."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Pon el altavoz en modo de emparejamiento y búscalo.",
+    "Wejście audio": "Entrada de audio",
+    "Test mikrofonu": "Probar micrófono",
+    "Automatycznie": "Automático",
+    "Odłączono": "Desconectado",
+    "Inna aplikacja używa mikrofonu.": "Otra aplicación está usando el micrófono."
   },
   "fi-FI": {
     "Wygląd": "Ulkoasu",
@@ -2320,7 +2430,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth-lähtö valittu.",
     "Wybrano USB.": "USB-lähtö valittu.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth-toiminto epäonnistui.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Aseta kaiutin pariliitostilaan ja etsi se."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Aseta kaiutin pariliitostilaan ja etsi se.",
+    "Wejście audio": "Äänitulo",
+    "Test mikrofonu": "Testaa mikrofonia",
+    "Automatycznie": "Automaattinen",
+    "Odłączono": "Irrotettu",
+    "Inna aplikacja używa mikrofonu.": "Toinen sovellus käyttää mikrofonia."
   },
   "fr-FR": {
     "Wygląd": "Apparence",
@@ -2398,7 +2513,12 @@ const translations={
     "Wybrano Bluetooth.": "Sortie Bluetooth sélectionnée.",
     "Wybrano USB.": "Sortie USB sélectionnée.",
     "Operacja Bluetooth nie powiodła się.": "L'opération Bluetooth a échoué.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Mettez l'enceinte en mode d'appairage et recherchez-la."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Mettez l'enceinte en mode d'appairage et recherchez-la.",
+    "Wejście audio": "Entrée audio",
+    "Test mikrofonu": "Tester le micro",
+    "Automatycznie": "Automatique",
+    "Odłączono": "Déconnecté",
+    "Inna aplikacja używa mikrofonu.": "Une autre application utilise le microphone."
   },
   "he-IL": {
     "Wygląd": "מראה",
@@ -2476,7 +2596,12 @@ const translations={
     "Wybrano Bluetooth.": "פלט Bluetooth נבחר.",
     "Wybrano USB.": "פלט USB נבחר.",
     "Operacja Bluetooth nie powiodła się.": "פעולת Bluetooth נכשלה.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "הכניסו את הרמקול למצב צימוד וחפשו אותו."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "הכניסו את הרמקול למצב צימוד וחפשו אותו.",
+    "Wejście audio": "קלט שמע",
+    "Test mikrofonu": "בדיקת מיקרופון",
+    "Automatycznie": "אוטומטי",
+    "Odłączono": "מנותק",
+    "Inna aplikacja używa mikrofonu.": "יישום אחר משתמש במיקרופון."
   },
   "hu-HU": {
     "Wygląd": "Megjelenés",
@@ -2554,7 +2679,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth kimenet kiválasztva.",
     "Wybrano USB.": "USB kimenet kiválasztva.",
     "Operacja Bluetooth nie powiodła się.": "A Bluetooth művelet meghiúsult.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Állítsa a hangszórót párosítási módba, és keresse meg."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Állítsa a hangszórót párosítási módba, és keresse meg.",
+    "Wejście audio": "Hangbemenet",
+    "Test mikrofonu": "Mikrofon tesztelése",
+    "Automatycznie": "Automatikus",
+    "Odłączono": "Leválasztva",
+    "Inna aplikacja używa mikrofonu.": "Egy másik alkalmazás használja a mikrofont."
   },
   "id-ID": {
     "Wygląd": "Tampilan",
@@ -2632,7 +2762,12 @@ const translations={
     "Wybrano Bluetooth.": "Keluaran Bluetooth dipilih.",
     "Wybrano USB.": "Keluaran USB dipilih.",
     "Operacja Bluetooth nie powiodła się.": "Operasi Bluetooth gagal.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Letakkan speaker dalam mode berpasangan dan cari."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Letakkan speaker dalam mode berpasangan dan cari.",
+    "Wejście audio": "Masukan audio",
+    "Test mikrofonu": "Uji mikrofon",
+    "Automatycznie": "Otomatis",
+    "Odłączono": "Terputus",
+    "Inna aplikacja używa mikrofonu.": "Mikrofon sedang digunakan oleh aplikasi lain."
   },
   "it-IT": {
     "Wygląd": "Aspetto",
@@ -2710,7 +2845,12 @@ const translations={
     "Wybrano Bluetooth.": "Uscita Bluetooth selezionata.",
     "Wybrano USB.": "Uscita USB selezionata.",
     "Operacja Bluetooth nie powiodła się.": "Operazione Bluetooth non riuscita.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Attiva la modalità di associazione e cerca l’altoparlante."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Attiva la modalità di associazione e cerca l’altoparlante.",
+    "Wejście audio": "Ingresso audio",
+    "Test mikrofonu": "Prova microfono",
+    "Automatycznie": "Automatico",
+    "Odłączono": "Scollegato",
+    "Inna aplikacja używa mikrofonu.": "Un’altra applicazione sta usando il microfono."
   },
   "nb-NO": {
     "Wygląd": "Utseende",
@@ -2788,7 +2928,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth-utgang valgt.",
     "Wybrano USB.": "USB-utgang valgt.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth-operasjonen mislyktes.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Sett høyttaleren i sammenkoblingsmodus og søk etter den."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Sett høyttaleren i sammenkoblingsmodus og søk etter den.",
+    "Wejście audio": "Lydinngang",
+    "Test mikrofonu": "Test mikrofon",
+    "Automatycznie": "Automatisk",
+    "Odłączono": "Frakoblet",
+    "Inna aplikacja używa mikrofonu.": "En annen app bruker mikrofonen."
   },
   "nl-NL": {
     "Wygląd": "Weergave",
@@ -2866,7 +3011,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth-uitgang geselecteerd.",
     "Wybrano USB.": "USB-uitgang geselecteerd.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth-bewerking is mislukt.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Zet de speaker in de koppelmodus en zoek ernaar."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Zet de speaker in de koppelmodus en zoek ernaar.",
+    "Wejście audio": "Audio-ingang",
+    "Test mikrofonu": "Microfoon testen",
+    "Automatycznie": "Automatisch",
+    "Odłączono": "Losgekoppeld",
+    "Inna aplikacja używa mikrofonu.": "Een andere toepassing gebruikt de microfoon."
   },
   "pl-PL": {
     "Wygląd": "Wygląd",
@@ -2944,7 +3094,12 @@ const translations={
     "Wybrano Bluetooth.": "Wybrano Bluetooth.",
     "Wybrano USB.": "Wybrano USB.",
     "Operacja Bluetooth nie powiodła się.": "Operacja Bluetooth nie powiodła się.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Włącz tryb parowania głośnika i wyszukaj go."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Włącz tryb parowania głośnika i wyszukaj go.",
+    "Wejście audio": "Wejście audio",
+    "Test mikrofonu": "Test mikrofonu",
+    "Automatycznie": "Automatycznie",
+    "Odłączono": "Odłączono",
+    "Inna aplikacja używa mikrofonu.": "Inna aplikacja używa mikrofonu."
   },
   "pt-BR": {
     "Wygląd": "Aparência",
@@ -3022,7 +3177,12 @@ const translations={
     "Wybrano Bluetooth.": "Saída Bluetooth selecionada.",
     "Wybrano USB.": "Saída USB selecionada.",
     "Operacja Bluetooth nie powiodła się.": "A operação do Bluetooth falhou.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o alto-falante no modo de emparelhamento e procure-o."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o alto-falante no modo de emparelhamento e procure-o.",
+    "Wejście audio": "Entrada de áudio",
+    "Test mikrofonu": "Testar microfone",
+    "Automatycznie": "Automático",
+    "Odłączono": "Desconectado",
+    "Inna aplikacja używa mikrofonu.": "Outro aplicativo está usando o microfone."
   },
   "pt-PT": {
     "Wygląd": "Aparência",
@@ -3100,7 +3260,12 @@ const translations={
     "Wybrano Bluetooth.": "Saída Bluetooth selecionada.",
     "Wybrano USB.": "Saída USB selecionada.",
     "Operacja Bluetooth nie powiodła się.": "A operação Bluetooth falhou.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o altifalante no modo de emparelhamento e procure-o."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Coloque o altifalante no modo de emparelhamento e procure-o.",
+    "Wejście audio": "Entrada de áudio",
+    "Test mikrofonu": "Testar microfone",
+    "Automatycznie": "Automático",
+    "Odłączono": "Desligado",
+    "Inna aplikacja używa mikrofonu.": "Outra aplicação está a utilizar o microfone."
   },
   "ro-RO": {
     "Wygląd": "Aspect",
@@ -3178,7 +3343,12 @@ const translations={
     "Wybrano Bluetooth.": "Ieșire Bluetooth selectată.",
     "Wybrano USB.": "Ieșire USB selectată.",
     "Operacja Bluetooth nie powiodła się.": "Funcționarea Bluetooth a eșuat.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Puneți difuzorul în modul de asociere și căutați-l."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Puneți difuzorul în modul de asociere și căutați-l.",
+    "Wejście audio": "Intrare audio",
+    "Test mikrofonu": "Testează microfonul",
+    "Automatycznie": "Automat",
+    "Odłączono": "Deconectat",
+    "Inna aplikacja używa mikrofonu.": "O altă aplicație folosește microfonul."
   },
   "ru-RU": {
     "Wygląd": "Оформление",
@@ -3256,7 +3426,12 @@ const translations={
     "Wybrano Bluetooth.": "Выбран выход Bluetooth.",
     "Wybrano USB.": "Выбран выход USB.",
     "Operacja Bluetooth nie powiodła się.": "Операция Bluetooth не удалась.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Переведите динамик в режим сопряжения и найдите его."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Переведите динамик в режим сопряжения и найдите его.",
+    "Wejście audio": "Аудиовход",
+    "Test mikrofonu": "Проверить микрофон",
+    "Automatycznie": "Автоматически",
+    "Odłączono": "Отключено",
+    "Inna aplikacja używa mikrofonu.": "Микрофон используется другим приложением."
   },
   "sk-SK": {
     "Wygląd": "Vzhľad",
@@ -3334,7 +3509,12 @@ const translations={
     "Wybrano Bluetooth.": "Zvolený výstup Bluetooth.",
     "Wybrano USB.": "Zvolený výstup USB.",
     "Operacja Bluetooth nie powiodła się.": "Operácia Bluetooth zlyhala.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Prepnite reproduktor do režimu párovania a vyhľadajte ho."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Prepnite reproduktor do režimu párovania a vyhľadajte ho.",
+    "Wejście audio": "Zvukový vstup",
+    "Test mikrofonu": "Test mikrofónu",
+    "Automatycznie": "Automaticky",
+    "Odłączono": "Odpojené",
+    "Inna aplikacja używa mikrofonu.": "Mikrofón používa iná aplikácia."
   },
   "sv-SE": {
     "Wygląd": "Utseende",
@@ -3412,7 +3592,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth-utgång vald.",
     "Wybrano USB.": "USB-utgång vald.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth-åtgärden misslyckades.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Sätt högtalaren i parningsläge och sök efter den."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Sätt högtalaren i parningsläge och sök efter den.",
+    "Wejście audio": "Ljudingång",
+    "Test mikrofonu": "Testa mikrofon",
+    "Automatycznie": "Automatiskt",
+    "Odłączono": "Frånkopplad",
+    "Inna aplikacja używa mikrofonu.": "En annan app använder mikrofonen."
   },
   "tr-TR": {
     "Wygląd": "Görünüm",
@@ -3490,7 +3675,12 @@ const translations={
     "Wybrano Bluetooth.": "Bluetooth çıkışı seçildi.",
     "Wybrano USB.": "USB çıkışı seçildi.",
     "Operacja Bluetooth nie powiodła się.": "Bluetooth işlemi başarısız oldu.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Hoparlörü eşleştirme moduna getirin ve arayın."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Hoparlörü eşleştirme moduna getirin ve arayın.",
+    "Wejście audio": "Ses girişi",
+    "Test mikrofonu": "Mikrofonu test et",
+    "Automatycznie": "Otomatik",
+    "Odłączono": "Bağlantı kesildi",
+    "Inna aplikacja używa mikrofonu.": "Mikrofon başka bir uygulama tarafından kullanılıyor."
   },
   "uk-UA": {
     "Wygląd": "Вигляд",
@@ -3568,7 +3758,12 @@ const translations={
     "Wybrano Bluetooth.": "Вибрано вихід Bluetooth.",
     "Wybrano USB.": "Вибрано вихід USB.",
     "Operacja Bluetooth nie powiodła się.": "Помилка операції Bluetooth.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Переведіть динамік у режим сполучення та знайдіть його."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Переведіть динамік у режим сполучення та знайдіть його.",
+    "Wejście audio": "Аудіовхід",
+    "Test mikrofonu": "Перевірити мікрофон",
+    "Automatycznie": "Автоматично",
+    "Odłączono": "Від’єднано",
+    "Inna aplikacja używa mikrofonu.": "Мікрофон використовує інша програма."
   },
   "vi-VN": {
     "Wygląd": "Giao diện",
@@ -3646,7 +3841,12 @@ const translations={
     "Wybrano Bluetooth.": "Đã chọn đầu ra Bluetooth.",
     "Wybrano USB.": "Đã chọn đầu ra USB.",
     "Operacja Bluetooth nie powiodła się.": "Hoạt động Bluetooth không thành công.",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "Đặt loa ở chế độ ghép nối và tìm kiếm nó."
+    "Włącz tryb parowania głośnika i wyszukaj go.": "Đặt loa ở chế độ ghép nối và tìm kiếm nó.",
+    "Wejście audio": "Đầu vào âm thanh",
+    "Test mikrofonu": "Kiểm tra micrô",
+    "Automatycznie": "Tự động",
+    "Odłączono": "Đã ngắt kết nối",
+    "Inna aplikacja używa mikrofonu.": "Một ứng dụng khác đang sử dụng micrô."
   },
   "zh-CN": {
     "Wygląd": "外观",
@@ -3724,7 +3924,12 @@ const translations={
     "Wybrano Bluetooth.": "已选择蓝牙输出。",
     "Wybrano USB.": "已选择 USB 输出。",
     "Operacja Bluetooth nie powiodła się.": "蓝牙操作失败。",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "将扬声器置于配对模式并搜索它。"
+    "Włącz tryb parowania głośnika i wyszukaj go.": "将扬声器置于配对模式并搜索它。",
+    "Wejście audio": "音频输入",
+    "Test mikrofonu": "测试麦克风",
+    "Automatycznie": "自动",
+    "Odłączono": "已断开",
+    "Inna aplikacja używa mikrofonu.": "其他应用正在使用麦克风。"
   },
   "zh-TW": {
     "Wygląd": "外觀",
@@ -3802,7 +4007,12 @@ const translations={
     "Wybrano Bluetooth.": "已選擇藍牙輸出。",
     "Wybrano USB.": "已選擇 USB 輸出。",
     "Operacja Bluetooth nie powiodła się.": "藍牙操作失敗。",
-    "Włącz tryb parowania głośnika i wyszukaj go.": "將揚聲器置於配對模式並蒐索它。"
+    "Włącz tryb parowania głośnika i wyszukaj go.": "將揚聲器置於配對模式並蒐索它。",
+    "Wejście audio": "音訊輸入",
+    "Test mikrofonu": "測試麥克風",
+    "Automatycznie": "自動",
+    "Odłączono": "已中斷連線",
+    "Inna aplikacja używa mikrofonu.": "其他應用程式正在使用麥克風。"
   }
 };
 const supported=Object.keys(languageNames);
@@ -3992,8 +4202,22 @@ function updatePreset(){
   if(!state)return;
   const id=el('station').value;
   const station=el('station').selectedOptions[0]?.textContent??'';
+  for(const [key,devices,current] of [['audio_in',state.audio_inputs,state.resolved_input],['audio_out',state.audio_outputs,state.resolved_usb_output]]){
+    const select=el(key), selected=state[key]||'';
+    const name=d=>d.name+' · '+(d.port?d.port+' / ':'')+'PCM '+d.device;
+    const items=[['',t('Automatycznie')+(!selected&&current?' · '+name(current):'')]];
+    for(const device of devices||[])if(device.id)items.push([selected && device.port_id===selected?selected:device.id,name(device)]);
+    if(selected&&!current)items.push([selected,t('Odłączono')]);
+    const signature=JSON.stringify(items);
+    if(select.dataset.items!==signature){
+      select.replaceChildren(...items.map(([id,text])=>new Option(text,id)));
+      select.dataset.items=signature;
+    }
+    select.value=selected;
+  }
+  el('checkInput').disabled=!state.resolved_input;
   el('outputName').textContent=state.bluetooth_output?'Bluetooth · '+(state.bluetooth_name||state.bluetooth_output):
-    state.speaker?'USB Audio':t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.');
+    state.speaker?(state.resolved_usb_output?.name||'USB Audio'):t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.');
   el('autoState').textContent=t('AutoConnect')+' · '+(state.reconnect_address?'✓':'— '+t('Wyłączony'));
   el('nowPlaying').textContent=state.radio?state.active_name||station:station;
   el('playState').textContent=state.radio?t(state.notice==='playback_error'?'Błąd odtwarzania':
@@ -4228,6 +4452,17 @@ el('language').onchange=()=>{
   try{localStorage.setItem('u1-audio-language',language);}catch{}
   applyLanguage();
 };
+for(const key of ['audio_in','audio_out'])el(key).onchange=()=>{
+  if(key==='audio_in')el('inputResult').textContent='';
+  set(key,el(key).value);
+};
+el('checkInput').onclick=()=>queue(async()=>{
+  el('inputResult').textContent='…';
+  try{
+    const result=await request('/command',{action:'check_input'});
+    el('inputResult').textContent=result.busy?t('Inna aplikacja używa mikrofonu.'):'✓ '+result.frames+' @ '+result.sample_rate+' Hz';
+  }catch{el('inputResult').textContent='✕ '+t('Test mikrofonu');}
+});
 el('language').replaceChildren(...supported.map(code=>new Option(languageNames[code],code)));
 applyLanguage();
 initSkins();
@@ -4267,7 +4502,14 @@ def run():
         if args.list_microphones:
             print(json.dumps(devices))
             return
-        device = args.check_microphone or next(iter(devices), None)
+        device = args.check_microphone
+        if not device:
+            try:
+                selected = json.loads((args.data / 'settings.json').read_text()).get('audio_in', '')
+            except FileNotFoundError:
+                selected = ''
+            source = resolve_endpoint(usb_endpoints('c'), selected)
+            device = source['pcm'] if source else None
         if device not in devices:
             parser.exit(1, 'USB Audio capture device not found\n')
         try:

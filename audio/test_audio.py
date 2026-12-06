@@ -124,7 +124,7 @@ class AudioTest(unittest.TestCase):
     def test_preview_without_usb_reports_no_speaker(self):
         with tempfile.TemporaryDirectory() as directory:
             service = audio.Audio(Path(directory))
-            with patch.object(audio, 'usb_pcm', return_value=None), \
+            with patch.object(audio, 'usb_endpoints', return_value=[]), \
                  patch.object(audio.subprocess, 'Popen') as spawn:
                 service.command({'action': 'preview', 'event': 'start'})
                 state = service.snapshot()
@@ -146,6 +146,37 @@ class AudioTest(unittest.TestCase):
         self.assertIsNone(audio.print_event(state('printing'), state('cancelled')))
         self.assertEqual(audio.print_event(state('printing'), ('printing', 'shutdown')), 'error')
         self.assertIsNone(audio.print_event(('printing', 'shutdown'), ('error', 'shutdown')))
+
+    def test_remember_independent_usb_routes(self):
+        # ALSA card indices change on re-enumeration; service settings must not.
+        mic, speaker = 'a' * 64, 'b' * 64
+        def row(key, number):
+            return dict(id=key, pcm=f'plughw:{number},0', name=key[:1])
+        devices = {'c': [row(mic, 0)], 'p': [row(mic, 0), row(speaker, 1)]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                audio, 'usb_endpoints', side_effect=lambda direction: devices[direction]):
+            panel = audio.Audio(Path(tmp))
+            for key, value in [('audio_in', mic), ('audio_out', speaker)]:
+                panel.command(dict(action='set', key=key, value=value))
+            panel = audio.Audio(Path(tmp))
+            self.assertEqual(panel.output_pcm(), 'plughw:1,0')
+            devices.update(c=[row(mic, 1)], p=[row(speaker, 0), row(mic, 1)])
+            state = panel.snapshot()
+            self.assertEqual(state['resolved_input']['pcm'], 'plughw:1,0')
+            self.assertEqual(state['output_pcm'], 'plughw:0,0')
+            devices['p'].pop(0)
+            self.assertIsNone(panel.output_pcm())
+            self.assertFalse(panel.chime('start'))
+            self.assertEqual(panel.snapshot()['audio_out'], speaker)
+            devices['p'].append(row(speaker, 3))
+            panel.select_output('00:11:22:33:44:55', 'Test')
+            self.assertTrue(panel.output_pcm().startswith('bluealsa:'))
+            panel.select_output(None)
+            self.assertEqual(panel.output_pcm(), 'plughw:3,0')
+            devices['c'].clear()
+            self.assertIsNone(panel.snapshot()['resolved_input'])
+            devices['c'].append(row(mic, 2))
+            self.assertEqual(panel.snapshot()['resolved_input']['pcm'], 'plughw:2,0')
 
     def test_usb_output_and_wav(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -147,6 +147,37 @@ class AudioTest(unittest.TestCase):
         self.assertEqual(audio.print_event(state('printing'), ('printing', 'shutdown')), 'error')
         self.assertIsNone(audio.print_event(('printing', 'shutdown'), ('error', 'shutdown')))
 
+    def test_music_guest_and_pairing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = audio.Audio(Path(tmp))
+            song = dict(link='https://music.youtube.com/watch?v=dQw4w9WgXcQ')
+            with patch.object(audio, 'youtube_songs', return_value=[song]) as search:
+                self.assertEqual(service.music_query(dict(provider='youtube', query='Song')), [song])
+                search.assert_called_once_with('Song')
+            service.kind = 'youtube'
+            service.music_queue = [song]
+            with self.assertRaises(ValueError):
+                service.music_control(dict(provider='youtube',op='dequeue',index=0,link='stale'))
+            service.music_control(dict(provider='youtube',op='dequeue',index=0,link=song['link']))
+            self.assertEqual(service.music_queue, [])
+            with patch.object(service, 'spotify_api', side_effect=[
+                    {}, dict(code='123',url='https://spotify.com/pair/123')]):
+                result=service.music_query(dict(provider='spotify',mode='status'))
+                self.assertEqual(result['login_url'], 'https://spotify.com/pair/123')
+
+    def test_music_links(self):
+        track = '1' * 22
+        for kind in ('track', 'album', 'playlist'):
+            self.assertEqual(audio.music_target('spotify', f'https://open.spotify.com/{kind}/{track}'),
+                             f'spotify:{kind}:{track}')
+        video = 'dQw4w9WgXcQ'
+        self.assertEqual(audio.music_target('youtube', f'https://music.youtube.com/watch?v={video}'),
+                         f'https://music.youtube.com/watch?v={video}')
+        for link in ('https://music.youtube.com.example/watch?v=' + video,
+                     'file:///etc/hosts', 'https://other@music.youtube.com/watch?v=' + video):
+            with self.assertRaises(ValueError):
+                audio.music_target('youtube', link)
+
     def test_remember_independent_usb_routes(self):
         # ALSA card indices change on re-enumeration; service settings must not.
         mic, speaker = 'a' * 64, 'b' * 64
@@ -226,6 +257,17 @@ class AudioTest(unittest.TestCase):
                 self.assertEqual(service.snapshot()['preview_event'], '')
                 service.tick()
                 self.assertIsNone(service.process)
+
+    def test_monitor_timing_and_expiry(self):
+        monitor = audio.MonitorPCM()
+        # A partial final block is padded for the FFT but counts only actual samples.
+        raw = bytes([1, 0, 0, 0]) * (48000 + 12)
+        with patch.object(audio.time, 'monotonic', return_value=10):
+            monitor.drain(io.BytesIO(raw))
+            self.assertEqual(monitor.frames, 48012)
+            self.assertEqual(len(monitor.frame()), monitor.window_bytes)
+        with patch.object(audio.time, 'monotonic', return_value=10.3):
+            self.assertEqual(monitor.frame(), b'')
 
     def test_radio_leaves_sample_rate_and_channels_to_stream_and_alsa(self):
         with tempfile.TemporaryDirectory() as directory:

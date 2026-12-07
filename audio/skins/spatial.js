@@ -5,7 +5,6 @@ const api = parent.skinPanel,
 let active = -1,
   slide = 0,
   angle = 0.08,
-  time = 0,
   renderer,
   camera,
   scene,
@@ -318,7 +317,9 @@ function start() {
   };
   const desired = new THREE.Vector3(),
     eye = new THREE.Vector3();
+  let resized = true, previousFrame;
   function resize() {
+    resized = true;
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight, false);
@@ -333,21 +334,13 @@ function start() {
     syncState();
     let dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    let reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!reduced) time += dt;
+    const reduced = api.reduced();
+    const updateScreens = screenDirty;
     if (screenDirty) {
       screens.forEach((f) => f());
       screenDirty = false;
     }
     const measurement = AudioMeter.frame;
-    moving.forEach(({ bar, n }) => {
-      bar.scale.y = 0.035 + 1.5 * measurement.bands[Math.round((n * 122) / 28)];
-    });
-    leds.forEach((lamp, index) =>
-      lamp.material.emissive.setHex(
-        index < Math.ceil(Math.sqrt(measurement.level) * 14) ? 0xeea24b : 0,
-      ),
-    );
     const close = active >= 0;
     desired.set(
       slide * (studio ? 4.12 : 4.65),
@@ -371,6 +364,21 @@ function start() {
         distance,
       );
     eye.add(desired);
+    const movingCamera = camera.position.distanceToSquared(eye) > 1e-8 ||
+      focus.distanceToSquared(desired) > 1e-8;
+    if (!first && !resized && !updateScreens && !movingCamera && previousFrame === measurement) return;
+    resized = false;
+    if (previousFrame !== measurement) {
+      moving.forEach(({ bar, n }) => {
+        bar.scale.y = 0.035 + 1.5 * AudioMeter.bandPeak(measurement.bands, n, 29);
+      });
+      leds.forEach((lamp, index) =>
+        lamp.material.emissive.setHex(
+          index < Math.ceil(Math.sqrt(measurement.level) * 14) ? 0xeea24b : 0,
+        ),
+      );
+    }
+    previousFrame = measurement;
     const k = first || reduced ? 1 : 1 - Math.exp(-dt * 5);
     first = false;
     camera.position.lerp(eye, k);

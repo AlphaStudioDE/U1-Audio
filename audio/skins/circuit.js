@@ -27,7 +27,9 @@ api.read().names.forEach((name, i) => {
   document.body.append(b);
   tags.push(b);
 });
+let resized = true, lastSnapshot, lastMeasurement;
 function resize() {
+  resized = true;
   w = innerWidth;
   h = innerHeight;
   const d = Math.min(devicePixelRatio, 1.5);
@@ -138,11 +140,19 @@ function frame(now) {
   });
   const dt = Math.min(0.09, (now - last) / 1000);
   last = now;
-  const energy = Math.sqrt(AudioMeter.frame.level);
+  const measurement = AudioMeter.frame;
+  const energy = Math.sqrt(measurement.level);
+  const targetX = active < 0 ? 0 : tracks[active], targetZ = active < 0 ? 0 : 13;
+  const moving = Math.abs(camX-targetX) + Math.abs(camZ-targetZ) > .0001;
+  if (!resized && !moving && (!energy || reduced.matches) &&
+      live === lastSnapshot && measurement === lastMeasurement) return;
+  lastSnapshot = live;
+  lastMeasurement = measurement;
+  resized = false;
   if (!reduced.matches) clock += dt * energy * 3;
   const k = reduced.matches ? 1 : 1 - Math.exp(-dt * 3.1);
-  camX += ((active < 0 ? 0 : tracks[active]) - camX) * k;
-  camZ += ((active < 0 ? 0 : 13) - camZ) * k;
+  camX += (targetX - camX) * k;
+  camZ += (targetZ - camZ) * k;
   const sky = g.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, "#030910");
   sky.addColorStop(0.42, "#193d4a");

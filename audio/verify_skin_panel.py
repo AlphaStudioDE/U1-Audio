@@ -34,8 +34,103 @@ def verify(tmp):
             page.goto(f'http://127.0.0.1:{server.server_port}/')
             page.wait_for_function('!!state')
             assert page.input_value('#skin') == 'native'
+            device_toggle = page.locator('#routeToggle')
+            device_toggle.click()
+            assert device_toggle.get_attribute('aria-expanded') == 'true'
+            assert all(page.locator('#' + key).is_visible() for key in ('audio_in', 'audio_out'))
+            device_toggle.press('Enter')
+            assert not page.locator('#routeFields').is_visible()
+            page.locator('.sourceLinks [data-jump=youtubeDeck]').click()
+            assert page.locator('#youtubeDeck h2').evaluate('node => node === document.activeElement')
+            page.route('**/sounds', lambda route: route.fulfill(json=[dict(id='clip', name='Tone <B>.mp3')]))
+            page.evaluate('refreshSounds()')
+            assert page.locator('#libraryList li').all_text_contents() == ['Tone <B>.mp3']
+            assert page.locator('#libraryCount').inner_text() == '1'
+            page.unroute('**/sounds')
+            page.evaluate('refreshSounds()')
+            # A tone on just one channel must land on the correct frequency band.
+            measurement = page.evaluate("""() => {
+              const samples = new Int16Array(2048 * 2);
+              for(let i=0;i<2048;i++) samples[2*i]=Math.round(8192*Math.sin(2*Math.PI*3000*i/48000));
+              const frame=AudioMeter.analyse(samples.buffer);
+              const peak=frame.bands.indexOf(Math.max(...frame.bands));
+              return [32*500**(peak/122), ...frame.rms, AudioMeter.analyse(new ArrayBuffer(8192)).level];
+            }""")
+            assert abs(measurement[0]-3000)<120 and .17<measurement[1]<.18
+            assert measurement[2:] == [0,0]
+
+            def music_results(route):
+                query = route.request.post_data_json
+                if query.get('action') == 'music_query' and query.get('mode') == 'search':
+                    route.fulfill(json=[dict(title='LongTitle' * 24, artist='Artist ' * 14,
+                                             link='https://music.youtube.com/watch?v=dQw4w9WgXcQ')])
+                else:
+                    route.continue_()
+            page.route('**/command', music_results)
+            page.locator('#youtubeDeck input[type=search]').fill('Long title')
+            page.locator('#youtubeDeck .deckSearch button').click()
+            page.locator('#youtubeDeck .deckRow').wait_for()
+            for width in (320, 390, 768, 960, 1280, 1920):
+                page.set_viewport_size({'width':width,'height':850})
+                boxes = [page.locator(key).bounding_box() for key in ('#spotifyDeck','#youtubeDeck')]
+                left, right = boxes
+                if width >= 960:
+                    assert abs(left['y']-right['y']) < 1 and right['x'] >= left['x']+left['width'], width
+                    for a,b in (('.radioCard','.eventsCard'),('.catalogCard','.libraryCard'),
+                                ('#spotifyDeck','#youtubeDeck'),('#spotifyDeck .deckBrowse','#youtubeDeck .deckBrowse')):
+                        pair=[page.locator(key).bounding_box() for key in (a,b)]
+                        assert all(abs(pair[0][prop]-pair[1][prop])<1 for prop in ('y','height')), (width,a,b)
+                else:
+                    assert right['y'] >= left['y']+left['height'], width
+                assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth &&
+                    [...document.querySelectorAll('.deck,.deckRow,.deckSearch')].every(
+                        el => el.scrollWidth <= el.clientWidth + 1)"""), width
+            page.unroute('**/command', music_results)
             initial = page.locator('#skin option').evaluate_all('(opts)=>opts.map(o=>o.value)')
             assert len(initial) == 12 and 'waterfall' in initial
+            # Compare actual rendered meters against silence with camera motion disabled.
+            import math
+            import struct
+            tone = b''.join(struct.pack('<hh', round(15000*math.sin(2*math.pi*3000*i/48000)),0)
+                            for i in range(2048))
+            signal = False
+            def pcm(route):
+                route.fulfill(status=200 if signal else 204,body=tone if signal else b'')
+            page.route('**/monitor.pcm', pcm)
+            page.emulate_media(reduced_motion='reduce')
+            page.set_viewport_size({'width':1100,'height':800})
+            for skin in initial:
+                signal = False
+                page.select_option('#skin', skin)
+                meter = page.locator('.nativeMeter' if skin=='native' else '#skinHost')
+                meter.scroll_into_view_if_needed()
+                page.wait_for_function('AudioMeter.frame.level===0')
+                page.wait_for_timeout(600)
+                silent = meter.screenshot()
+                signal = True
+                page.wait_for_function('AudioMeter.frame.level>0.1')
+                page.wait_for_timeout(350)
+                assert silent != meter.screenshot(), (skin, 'no visible response to tone')
+                if skin == 'native':
+                    # Check the light tip of the plotted 3 kHz peak on the logarithmic x axis.
+                    scope = page.locator('#nativeSpectrum')
+                    peak_position = scope.evaluate("""canvas => {
+                      const {width:w, height:h} = canvas;
+                      const data = canvas.getContext('2d').getImageData(0,0,w,h).data;
+                      for (let i=0; i<data.length; i+=4) {
+                        if(data[i]>210 && data[i+3]>180) return ((i/4)%w)/w;
+                      }
+                      return -1;
+                    }""")
+                    assert abs(peak_position-math.log(3000/32,500)) < .035, peak_position
+                    signal = False
+                    page.wait_for_function("""() => {
+                      const canvas=document.querySelector('#nativeSpectrum');
+                      const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+                      return AudioMeter.frame.level===0 && !data.some((v,i)=>i%4===3 && v);
+                    }""")
+            page.unroute('**/monitor.pcm', pcm)
+            page.emulate_media(reduced_motion='no-preference')
             for skin in initial[1:]:
                 page.select_option('#skin', skin)
                 if skin == 'layers':

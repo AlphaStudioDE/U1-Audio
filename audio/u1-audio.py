@@ -20,6 +20,7 @@ import signal
 import socket
 import struct
 import subprocess
+import tarfile
 import threading
 import time
 import urllib.request
@@ -840,12 +841,18 @@ class UsbImport:
             self.update(status='cancelled' if self.cancel.is_set() else status, file='')
 
 
+def monitor_output(gain):
+    return ['-map', '0:a:0', '-af', f'volume={gain}', '-ac', '2', '-ar', '48000',
+            '-c:a', 'pcm_s16le', '-f', 's16le', '-flush_packets', '1', 'pipe:1']
+
+
 class MonitorPCM:
     """Keep only the most recent stereo window, in RAM, for visible browser skins."""
     window_bytes = 2048 * 2 * 2
 
     def __init__(self):
         self.latest = (0, b'')
+        self.frames = 0
 
     def drain(self, stream):
         with stream:
@@ -853,6 +860,7 @@ class MonitorPCM:
                 block = stream.read(self.window_bytes)
                 if not block:
                     return
+                self.frames += len(block) // 4
                 self.latest = (time.monotonic(), block.ljust(self.window_bytes, b'\0'))
 
     def frame(self):
@@ -860,9 +868,128 @@ class MonitorPCM:
         return block if time.monotonic() - stamp < 0.25 else b''
 
 
+SPOTIFY_BIN = Path('/usr/local/bin/go-librespot')
+SPOTIFY_LOCAL = Path('/userdata/u1-audio-players/go-librespot')
+SPOTIFY_ARCHIVE = 'https://github.com/devgianlu/go-librespot/releases/download/v0.10.7/go-librespot_linux_arm64.tar.gz'
+SPOTIFY_SHA256 = '1959a87033c5d8ff012e6f8acd1ca1994234104455d9796b688c8d2193e7f28b'
+
+
+def spotify_binary():
+    return SPOTIFY_BIN if SPOTIFY_BIN.is_file() else SPOTIFY_LOCAL
+
+
+def install_spotify_player():
+    directory = SPOTIFY_LOCAL.parent
+    directory.mkdir(mode=0o755, exist_ok=True)
+    metadata = directory.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022:
+        raise OSError('Unsafe Spotify installation directory')
+    with tempfile.TemporaryFile(dir=directory) as archive:
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(SPOTIFY_ARCHIVE,timeout=20) as response:
+            while chunk := response.read(65536):
+                if archive.tell()+len(chunk)>8*1024*1024:
+                    raise ValueError('Spotify archive too large')
+                archive.write(chunk)
+                digest.update(chunk)
+        if digest.hexdigest()!=SPOTIFY_SHA256:
+            raise ValueError('Invalid Spotify archive checksum')
+        archive.seek(0)
+        with tarfile.open(fileobj=archive,mode='r:gz') as package:
+            member=package.getmember('go-librespot')
+            if not member.isfile() or member.size!=17585608:
+                raise ValueError('Invalid Spotify binary')
+            with tempfile.NamedTemporaryFile(dir=directory,delete=False) as out:
+                temp = Path(out.name)
+                try:
+                    with package.extractfile(member) as binary:
+                        shutil.copyfileobj(binary,out)
+                    out.flush()
+                    temp.chmod(0o755)
+                    os.replace(temp,SPOTIFY_LOCAL)
+                finally:
+                    temp.unlink(missing_ok=True)
+
+
+YOUTUBE_TOOL = Path('/usr/share/fluid/youtube-lab/vendor/yt-dlp.pyz')
+
+
+def music_target(provider, link):
+    if not isinstance(link, str):
+        raise ValueError('Invalid music link')
+    url = urlsplit(link.strip())
+    if url.scheme != 'https' or url.username or url.password or url.port is not None:
+        raise ValueError('Invalid music link')
+    if provider == 'spotify' and url.hostname == 'open.spotify.com':
+        match = re.fullmatch(r'/(?:intl-[a-z]+/)?(track|album|playlist)/([a-zA-Z0-9]{22})/?', url.path)
+        if match:
+            return 'spotify:' + ':'.join(match.groups())
+    if provider == 'youtube' and url.hostname in ('music.youtube.com','www.youtube.com','youtu.be'):
+        from urllib.parse import parse_qs
+        video = url.path[1:] if url.hostname == 'youtu.be' else parse_qs(url.query).get('v',[''])[0] if url.path == '/watch' else ''
+        if re.fullmatch(r'[A-Za-z0-9_-]{11}', video):
+            return 'https://music.youtube.com/watch?v=' + video
+    raise ValueError('Unsupported music link')
+
+
+def music_json(url, payload=None, headers=None, timeout=8):
+    request = urllib.request.Request(url, data=None if payload is None else json.dumps(payload).encode(),
+        headers={'Content-Type':'application/json', **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise ValueError('Music response too large')
+    return json.loads(raw) if raw else {}
+
+
+def youtube_songs(query):
+    response = music_json('https://music.youtube.com/youtubei/v1/search', {
+        'context': {'client': {'clientName':'WEB_REMIX','clientVersion':time.strftime('1.%Y%m%d.01.00'),'hl':'en'}},
+        'query':query,'params':'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D'},
+        {'Origin':'https://music.youtube.com','User-Agent':'Mozilla/5.0'})
+    pending = [response]
+    rows = []
+    while pending and len(rows) < 10:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(reversed(node))
+        elif isinstance(node, dict):
+            if 'musicResponsiveListItemRenderer' not in node:
+                pending.extend(reversed(list(node.values())))
+                continue
+            row = node['musicResponsiveListItemRenderer']
+            video = row.get('playlistItemData', {}).get('videoId','')
+            columns = [c.get('musicResponsiveListItemFlexColumnRenderer',{}).get('text',{}).get('runs',[])
+                       for c in row.get('flexColumns',[])]
+            if not re.fullmatch(r'[A-Za-z0-9_-]{11}',video) or len(columns)<2 or not columns[0]:
+                continue
+            details = ''.join(r.get('text','') for r in columns[1]).split(' • ')
+            labels = [r.get('text','') for c in row.get('fixedColumns',[])
+                      for r in c.get('musicResponsiveListItemFixedColumnRenderer',{}).get('text',{}).get('runs',[])]
+            labels.extend(r.get('text','') for column in columns[1:] for r in column)
+            duration = next((v.strip() for v in labels if re.fullmatch(r'\d{1,3}(:\d{2}){1,2}',v.strip())), '')
+            seconds = 0
+            if re.fullmatch(r'\d{1,3}(:\d{2}){1,2}',duration):
+                for part in duration.split(':'):
+                    seconds = seconds*60+int(part)
+            images = row.get('thumbnail',{}).get('musicThumbnailRenderer',{}).get('thumbnail',{}).get('thumbnails',[])
+            rows.append(dict(title=columns[0][0]['text'],artist=details[0],duration=seconds,
+                             cover=images[-1]['url'] if images else '',link='https://music.youtube.com/watch?v='+video))
+    return rows
+
+
 class Audio:
     def __init__(self, data, sounds=None):
         self.data = data
+        self.spotify_install = 'idle'
+        self.music_worker = None
+        self.music_temp = None
+        self.music_search_lock = threading.Lock()
+        self.music_queue = []
+        self.music_history = []
+        self.music_track = {}
+        self.music_paused = False
+        self.spotify_port = None
         self.monitor = MonitorPCM()
         self.sounds = SoundLibrary(sounds if sounds is not None else data / "sounds")
         self.usb_import = UsbImport(self.sounds)
@@ -967,7 +1094,240 @@ class Audio:
         temp.write_text(json.dumps(settings | {'favorites': list(favorites.values())}), encoding='utf-8')
         temp.replace(self.data / 'settings.json')
 
+    def spotify_api(self, path, payload=None):
+        port = self.spotify_port
+        if not port:
+            raise ValueError('Spotify Connect is not active')
+        return music_json(f'http://127.0.0.1:{port}'+path, payload, timeout=2)
+
+    def install_spotify(self):
+        try:
+            install_spotify_player()
+        except (OSError,ValueError,KeyError,tarfile.TarError) as error:
+            logging.warning('Spotify installation failed: %s',type(error).__name__)
+            self.spotify_install = 'error'
+        else:
+            self.spotify_install = 'ready'
+
+    def music_query(self, command):
+        provider = command.get('provider')
+        mode = command.get('mode', 'search')
+        query = command.get('query', '')
+        if mode == 'status' and provider == 'spotify':
+            status=self.spotify_api('/status')
+            if not status.get('device_id'):
+                pending=self.spotify_api('/auth/code')
+                status['login_code']=pending.get('code','')
+                address = pending.get('url', '')
+                if urlsplit(address).scheme == 'https' and urlsplit(address).hostname in ('spotify.com', 'www.spotify.com', 'accounts.spotify.com'):
+                    status['login_url'] = address
+            return status
+        if not self.music_search_lock.acquire(blocking=False):
+            raise ValueError('Another search is running')
+        try:
+            if provider=='spotify' and mode in ('playlists','albums'):
+                items = self.spotify_api('/library/'+mode+'?limit=20').get('items',[])
+                rows = []
+                for item in items:
+                    parts = item.get('uri','').split(':')
+                    if len(parts)==3 and parts[1] in ('album','playlist'):
+                        rows.append(dict(title=item.get('name',''),artist=item.get('owner_username',''),
+                                    cover=item.get('image_url',''),link='https://open.spotify.com/'+parts[1]+'/'+parts[2]))
+                return rows
+            if mode != 'search' or not isinstance(query,str) or not 1<=len(query.strip())<=100:
+                raise ValueError('Invalid music search')
+            if provider=='youtube':
+                return youtube_songs(query.strip())
+            if provider!='spotify':
+                raise ValueError('Invalid music service')
+            token = self.spotify_api('/token',{}).get('token')
+            if not token:
+                raise ValueError('Sign in to Spotify Connect')
+            data = music_json('https://api.spotify.com/v1/search?'+urlencode({'q':query,'type':'track','limit':10}),
+                              headers={'Authorization':'Bearer '+token})
+            return [dict(title=t['name'],artist=', '.join(a['name'] for a in t['artists']),
+                         duration=t['duration_ms']//1000,cover=next((i['url'] for i in t['album']['images']), ''),
+                         link='https://open.spotify.com/track/'+t['id']) for t in data['tracks']['items'] if t]
+        finally:
+            self.music_search_lock.release()
+
+    def youtube_play(self, item):
+        self.start_music('youtube',item['link'])
+        self.music_track = item
+
+    def music_control(self, c):
+        provider, op = c.get('provider'), c.get('op')
+        if provider not in ('spotify','youtube'):
+            raise ValueError('Invalid provider')
+        if op in ('play','enqueue'):
+            item = c.get('item')
+            if not isinstance(item,dict):
+                raise ValueError('Missing song')
+            target = music_target(provider,item.get('link'))
+            if provider=='spotify':
+                self.spotify_api('/player/'+('play' if op=='play' else 'add_to_queue'), {'uri':target})
+                return
+            duration=item.get('duration',0)
+            item={k:str(item.get(k,''))[:320] for k in ('title','artist','link','cover')}
+            item['duration']=duration if type(duration) is int and 0<=duration<=86400 else 0
+            if op=='enqueue' and self.kind=='youtube':
+                if len(self.music_queue)>=50:
+                    raise ValueError('Queue full')
+                self.music_queue.append(item)
+            else:
+                history=self.music_history+[self.music_track] if self.kind=='youtube' else []
+                queue=list(self.music_queue) if self.kind=='youtube' else []
+                self.youtube_play(item)
+                self.music_queue,self.music_history=queue,history[-50:]
+            return
+        if self.kind!=provider:
+            raise ValueError('Inactive player')
+        if provider=='youtube' and op in ('dequeue','play_queued'):
+            index = c.get('index')
+            if type(index) is not int or not 0 <= index < len(self.music_queue) or self.music_queue[index]['link'] != c.get('link'):
+                raise ValueError('Queue changed')
+            if op=='dequeue':
+                self.music_queue.pop(index)
+            else:
+                queue = list(self.music_queue)
+                song = queue.pop(index)
+                history = (self.music_history + [self.music_track])[-50:]
+                self.youtube_play(song)
+                self.music_queue,self.music_history = queue,history
+        elif op=='stop':
+            self.stop_child()
+        elif provider=='spotify' and op in ('prev','next','playpause','seek'):
+            value=c.get('position')
+            if op=='seek' and (type(value) is not int or not 0<=value<=86400000):
+                raise ValueError('Invalid position')
+            self.spotify_api('/player/'+op,{'position':value} if op=='seek' else {})
+        elif provider=='youtube' and op=='playpause':
+            self.process.send_signal(signal.SIGCONT if self.music_paused else signal.SIGSTOP)
+            self.music_paused=not self.music_paused
+        elif provider=='youtube' and op in ('prev','next'):
+            queue,history=list(self.music_queue),list(self.music_history)
+            if op=='next' and queue:
+                history.append(self.music_track)
+                item=queue.pop(0)
+            elif op=='prev' and history:
+                queue.insert(0,self.music_track)
+                item=history.pop()
+            else:
+                raise ValueError('Queue empty')
+            self.youtube_play(item)
+            self.music_queue,self.music_history=queue,history[-50:]
+        else:
+            raise ValueError('Unknown music control')
+
+    def start_music(self, provider, link):
+        target = music_target(provider, link) if link else ''
+        if provider not in ('spotify', 'youtube') or (provider == 'youtube' and not target):
+            raise ValueError('Missing music link')
+        if provider == 'spotify' and self.kind == 'spotify' and target and self.spotify_port:
+            request = urllib.request.Request(f'http://127.0.0.1:{self.spotify_port}/player/play',
+                        data=json.dumps({'uri': target}).encode(), headers={'Content-Type':'application/json'})
+            with urllib.request.urlopen(request, timeout=2):
+                return
+        if provider == 'spotify' and target:
+            raise ValueError('Start Spotify Connect first')
+        tool = spotify_binary() if provider == 'spotify' else YOUTUBE_TOOL
+        if not tool.is_file():
+            raise ValueError('Player unavailable')
+        pcm = self.output_pcm()
+        if not pcm:
+            raise ValueError('Audio Out unavailable')
+        self.radio = False
+        self.stop_child()
+        try:
+            if provider == 'spotify':
+                self.music_temp = tempfile.TemporaryDirectory(prefix='u1-spotify-')
+                directory = Path(self.music_temp.name)
+                fifo = directory / 'audio'
+                os.mkfifo(fifo, 0o600)
+                import pwd
+                user = pwd.getpwnam('lava') if os.geteuid() == 0 else pwd.getpwuid(os.geteuid())
+                with socket.socket() as sock:
+                    sock.bind(('127.0.0.1', 0))
+                    self.spotify_port = sock.getsockname()[1]
+                saved_state = self.data / 'spotify-state.json'
+                if saved_state.is_file():
+                    state_file = directory / 'state.json'
+                    state_file.write_bytes(saved_state.read_bytes())
+                    state_file.chmod(0o600)
+                    if os.geteuid() == 0:
+                        os.chown(state_file,user.pw_uid,user.pw_gid)
+                self.spotify_state_stamp = None
+                config = dict(device_name='U1 Audio', audio_backend='pipe', audio_output_pipe=str(fifo),
+                              audio_output_pipe_format='s16le', audio_output_pipe_wait_for_reader=True,
+                              zeroconf_enabled=False, credentials={'type':'device_auth'}, server={'enabled':True,'address':'127.0.0.1','port':self.spotify_port})
+                (directory / 'config.yml').write_text(json.dumps(config))
+                privileges = {}
+                if os.geteuid() == 0:
+                    for item in (directory, fifo, directory / 'config.yml'):
+                        os.chown(item, user.pw_uid, user.pw_gid)
+                    privileges = dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[])
+                self.music_worker = subprocess.Popen([str(tool), '--config_dir', str(directory)],
+                                                     env=dict(os.environ, HOME=str(directory)), **privileges)
+                flags = ['-f','s16le','-ar','44100','-ac','2','-i',str(fifo)]
+                pipe = None
+            else:
+                import pwd
+                user = pwd.getpwnam('lava')
+                qjs = tool.with_name('qjs')
+                js_args = ['--js-runtimes', f'quickjs:{qjs}'] if qjs.is_file() else []
+                self.music_worker = subprocess.Popen(
+                    ['/usr/bin/python3','-I','-B','-c',
+                     'import sys; sys.path.insert(0,sys.argv.pop(1)); import yt_dlp; yt_dlp.main()',
+                     str(tool),*js_args,'--ignore-config','--no-cache-dir','--no-playlist',
+                     '--quiet','--no-progress','--socket-timeout','8','--retries','1',
+                     '-f','bestaudio[ext=m4a][protocol=https]','-o','-',target],
+                    stdout=subprocess.PIPE, user=user.pw_uid, group=user.pw_gid, extra_groups=[])
+                pipe = self.music_worker.stdout
+                flags = ['-protocol_whitelist','pipe','-f','mov','-i','pipe:0']
+            # The prototype caps the final PCM gain, independently of Spotify Connect volume.
+            gain = min(self.settings['radio_volume'], 5) / 100
+            try:
+                self.process = subprocess.Popen(['/usr/bin/ffmpeg','-nostdin','-loglevel','error',
+                    '-threads','1',*flags,'-nostats','-vn','-af',f'volume={gain}','-f','alsa',pcm,
+                    *monitor_output(gain)],
+                    stdin=pipe or subprocess.DEVNULL, stdout=subprocess.PIPE)
+                threading.Thread(target=self.monitor.drain,args=(self.process.stdout,),daemon=True).start()
+            finally:
+                if pipe:
+                    pipe.close()
+            self.kind = provider
+            self.notice = ''
+        except (OSError, KeyError, ValueError):
+            self.stop_child()
+            raise
+
+    def save_spotify_session(self):
+        if not self.music_temp or not self.spotify_port:
+            return
+        path = Path(self.music_temp.name) / 'state.json'
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
+                st = os.fstat(src.fileno())
+                stamp = (st.st_ino, st.st_mtime_ns)
+                if stamp == self.spotify_state_stamp or not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+                    return
+                raw = src.read(1048577)
+            if len(raw) > 1048576 or not isinstance(json.loads(raw),dict):
+                return
+            with tempfile.NamedTemporaryFile(dir=self.data,delete=False) as dest:
+                dest.write(raw)
+            os.replace(dest.name,self.data / 'spotify-state.json')
+            self.spotify_state_stamp = stamp
+        except FileNotFoundError:
+            pass
+        except (OSError,ValueError) as error:
+            logging.warning('Cannot save Spotify session (%s)', type(error).__name__)
+
     def stop_child(self):
+        self.music_queue=[]
+        self.music_history=[]
+        self.music_track={}
+        self.music_paused=False
         self.monitor = MonitorPCM()
         if self.stream_cancel:
             self.stream_cancel.set()
@@ -979,6 +1339,20 @@ class Audio:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        if self.music_worker is not None:
+            if self.music_worker.poll() is None:
+                self.music_worker.terminate()
+                try:
+                    self.music_worker.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.music_worker.kill()
+                    self.music_worker.wait()
+            self.music_worker = None
+        if self.music_temp:
+            self.save_spotify_session()
+            self.music_temp.cleanup()
+            self.music_temp = None
+        self.spotify_port = None
         self.process = self.kind = None
         self.preview_event = ''
 
@@ -1002,9 +1376,7 @@ class Audio:
                  '-threads', '1', '-filter_threads', '1', *flags,
                  '-i', 'pipe:0' if relay else str(source), '-vn', '-af', f'volume={volume / 100}',
                  *output_format, '-f', 'alsa', pcm,
-                 '-map', '0:a:0', '-af', f'volume={volume / 100}',
-                 '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
-                 '-f', 's16le', '-flush_packets', '1', 'pipe:1'],
+                 *monitor_output(volume / 100)],
                 stdin=subprocess.PIPE if relay else subprocess.DEVNULL, stdout=subprocess.PIPE)
         except OSError:
             self.notice = 'playback_error'
@@ -1029,7 +1401,20 @@ class Audio:
         return self.play('chime', source, self.settings['volume'])
 
     def tick(self):
+        self.save_spotify_session()
+        if self.music_worker and (self.music_worker.poll() not in (None, 0) or
+                                  (self.kind == 'spotify' and self.music_worker.poll() is not None)):
+            self.stop_child()
+            self.notice = 'playback_error'
         if self.process and self.process.poll() is not None:
+            if self.kind=='youtube' and self.process.returncode==0 and self.music_queue:
+                try:
+                    self.music_control(dict(provider='youtube',op='next'))
+                except (ValueError, OSError) as exc:
+                    logging.warning('Cannot start queued song: %s', exc)
+                    self.stop_child()
+                    self.notice = 'playback_error'
+                return
             if self.process.returncode or (self.kind == 'radio' and self.selected):
                 self.notice = 'playback_error'
                 if self.kind == 'radio':
@@ -1049,7 +1434,7 @@ class Audio:
         source = resolve_endpoint(inputs, self.settings['audio_in'])
         sink = resolve_endpoint(outputs, self.settings['audio_out'])
         output_pcm = self.bluetooth.pcm() if self.bluetooth.address else sink['pcm'] if sink else None
-        return self.settings | dict(audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
+        return self.settings | dict(music_player=dict(track=self.music_track,position=self.monitor.frames//48000 if self.kind=='youtube' else 0,paused=self.music_paused,queue=list(self.music_queue),previous=bool(self.music_history)), spotify_install=self.spotify_install, spotify_installable=os.uname().machine in ('aarch64','arm64') if hasattr(os,'uname') else False, music_backends={'spotify': spotify_binary().is_file(), 'youtube': YOUTUBE_TOOL.is_file()}, audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
                                     resolved_usb_output=sink, output_pcm=output_pcm, radio=self.radio, playing=self.kind or '',
                                     active_station=self.selected['id'] if self.selected else self.settings['station'],
                                     favorites=list(self.favorites),
@@ -1115,7 +1500,24 @@ class Audio:
         if not isinstance(command, dict):
             raise ValueError('Invalid command')
         action = command.get('action')
-        if action == 'usb_import_start':
+        if action == 'spotify_install':
+            if not hasattr(os,'uname') or os.uname().machine not in ('aarch64','arm64'):
+                raise ValueError('ARM64 required')
+            if not spotify_binary().is_file() and self.spotify_install != 'installing':
+                self.spotify_install = 'installing'
+                threading.Thread(target=self.install_spotify,daemon=True).start()
+        elif action == 'spotify_logout':
+            if self.kind == 'spotify':
+                self.stop_child()
+            (self.data / 'spotify-state.json').unlink(missing_ok=True)
+        elif action == 'music_control':
+            self.music_control(command)
+        elif action == 'music':
+            self.start_music(command.get('provider'), command.get('link',''))
+        elif action == 'music_stop':
+            if self.kind in ('spotify','youtube'):
+                self.stop_child()
+        elif action == 'usb_import_start':
             self.usb_import.start()
         elif action == 'usb_import_cancel':
             self.usb_import.abort()
@@ -1141,6 +1543,8 @@ class Audio:
                 self.preview_event = event
         elif action == 'radio' and type(command.get('enabled')) is bool:
             enabled = command['enabled']
+            if enabled and self.kind in ('spotify','youtube'):
+                self.stop_child()
             if 'station' in command:
                 station = command['station']
                 if not isinstance(station, str):
@@ -1385,13 +1789,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 1024:
+            if not 0 < size <= 4096:
                 raise ValueError('Invalid request size')
             command = json.loads(self.rfile.read(size))
             if not isinstance(command, dict):
                 raise ValueError('Invalid command')
             if self.path == '/bluetooth':
                 self.reply(200, self.bluetooth_command(command))
+                return
+            if command.get('action') == 'music_query':
+                self.reply(200,self.server.audio.music_query(command))
                 return
             if command.get('action') == 'check_input':
                 audio = self.server.audio
@@ -1584,6 +1991,10 @@ html[data-skin="native"] .nativeMeter{display:block}
 .nativeMeter div{display:flex;align-items:center;gap:.4rem;margin:.25rem}
 .nativeMeter i{display:block;width:clamp(2rem,7vw,5rem);height:5px;background:#35444d}
 .nativeMeter i::after{content:"";display:block;width:100%;height:100%;background:var(--accent);transform-origin:left;transform:scaleX(var(--level,0))}
+.nativeScope{display:none;grid-column:1/-1;width:100%;min-width:0;box-sizing:border-box;padding:.55rem .75rem .45rem;border:1px solid #35433d;border-radius:.65rem;background:linear-gradient(160deg,#192722,#101c19)}
+html[data-skin="native"] .nativeScope{display:block}
+.nativeScope canvas{display:block;width:100%;height:clamp(4.5rem,8vw,7.5rem);background:repeating-linear-gradient(to right,#c4d9ce13 0 1px,transparent 1px 8.33333%),repeating-linear-gradient(to top,#c4d9ce13 0 1px,transparent 1px 25%);border-bottom:1px solid #607c6f}
+.nativeScopeScale{display:flex;justify-content:space-between;margin-top:.32rem;color:#a6bcaa;font:500 .64rem/1.2 ui-monospace,monospace;font-variant-numeric:tabular-nums}
 #skinHost{margin:1rem 0}#skinHost iframe{display:block;width:100%;border:0;border-radius:12px}
 iframe.instrument{aspect-ratio:1100/270}iframe.spatial{height:clamp(210px,45vh,420px)}
 html:not([data-skin=native]) body{background:var(--page);max-width:70rem}
@@ -1658,13 +2069,253 @@ header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
  header .panelOptions:has(#skinOption[hidden]){display:flex;justify-content:flex-end}
  header #skinOption[hidden]+#language{width:auto}
 }
-</style><header><h1>U1 Audio</h1><div class="panelOptions"><label id="skinOption" hidden><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
+ .musicDecks{display:grid;gap:1rem;min-width:0}.deck{--brand:var(--accent);min-width:0;margin:0;padding:1rem;border-top:3px solid var(--brand)}
+ #spotifyDeck{--brand:#70ce9e}#youtubeDeck{--brand:#ff8589}.deckHead,.deckMedia,.deckTools,.deckSearch,.deckLibrary{display:flex;align-items:center;gap:.45rem}
+ .deckHead{justify-content:space-between}.deckHead h2,.deck p{margin:0}.deckMedia{padding:.75rem 0;gap:.75rem}
+ .deckArt{width:3.75rem;height:3.75rem;flex:none;display:grid;place-items:center;overflow:hidden;border-radius:.65rem;background:var(--line,#35434b);color:var(--brand);font-size:1.75rem}
+ .deckArt img{width:100%;height:100%;object-fit:cover}.deckMedia>div:last-child{min-width:0;overflow-wrap:anywhere}
+ .deckTools,.deckLibrary{flex-wrap:wrap;margin:.45rem 0}.deckSearch input{width:0;min-width:0;flex:1}
+ .deckResults{max-height:17rem;overflow:auto}.deckRow{display:flex;gap:.3rem;align-items:center;padding:.3rem 0;border-bottom:1px solid var(--line,#35434b)}
+ .deckRow button:first-child{min-width:0;flex:1;text-align:start;overflow-wrap:anywhere}.deck button{min-height:2.55rem}
+ .deck progress,.deck input[type=range]{width:100%;accent-color:var(--brand)}.deckTime,.deckArtist,.deckStatus{color:var(--muted);font-size:.85rem}
+ #spotifyDeck{--brand:#70ce9e;--disc-label:#91bb9b}
+ #youtubeDeck{--brand:#ff8984;--disc-label:#d59a87}
+ .deck.deck{border-top-width:1px}
+ .deckHead h2{display:flex;align-items:center;gap:.62rem;letter-spacing:-.035em}
+ .deckHead h2::before{content:"";flex:none;width:.65rem;height:.65rem;border-radius:50%;background:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 13%,transparent)}
+ .deckHeading .deckConnection{font-size:.875rem;line-height:1.55;color:var(--muted)}
+ .deckHeading .deckConnection a{color:inherit;text-underline-offset:.2em}
+ .deckPlayback{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;column-gap:.7rem;padding-block:1rem}
+ .deckMedia,.deckTools{grid-column:1/-1}
+ .deckMedia{padding:0 0 1rem}
+ .deckArt{position:relative;width:clamp(4.5rem,7.8vw,5.75rem);height:auto;aspect-ratio:1;border:1px solid #ffffff24;border-radius:.65rem;background:linear-gradient(140deg,#384044,#1a2023);isolation:isolate}
+ .deckArt::before{content:"";position:absolute;inset:8%;border-radius:50%;background:radial-gradient(circle,#191b1d 0 3%,var(--disc-label) 4% 24%,transparent 25%),conic-gradient(from 25deg,transparent 0deg,#ffffff22 55deg,transparent 95deg 185deg,#ffffff17 230deg,transparent 275deg),repeating-radial-gradient(circle,#15191a 0 2px,#313739 2.5px 3.5px);box-shadow:1px 3px 5px #0007}
+ .deckArt img{position:absolute;inset:0;z-index:1}
+ .deckMedia strong{display:block;font-size:clamp(1.05rem,2vw,1.35rem);line-height:1.22;letter-spacing:-.028em}
+ .deckMedia .deckArtist:not(:empty){margin-top:.28rem}
+ .deckTimeline{display:flex;align-items:center;min-height:2rem}
+ .deckTimeline progress{appearance:none;height:.35rem;border:0;border-radius:1rem;overflow:hidden;background:var(--line)}
+ .deckTimeline progress::-webkit-progress-bar{background:var(--line)}
+ .deckTimeline progress::-webkit-progress-value{background:var(--brand);border-radius:1rem}
+ .deckTimeline progress::-moz-progress-bar{background:var(--brand);border-radius:1rem}
+ .deckTime{font-family:ui-monospace,monospace;font-size:.73rem;font-variant-numeric:tabular-nums;max-width:14ch;justify-self:end;text-align:end}
+ .deckTools button{display:inline-grid;place-items:center;width:2.75rem;height:2.75rem;min-height:2.75rem;padding:.65rem;border-radius:50%}
+ .deckTools button::before{content:"";width:1rem;height:1rem;background:currentColor;clip-path:var(--transport-shape)}
+ .deckTools [data-op=play]{--transport-shape:polygon(20% 5%,94% 50%,20% 95%)}
+ .deckTools [data-op=pause]{--transport-shape:polygon(12% 8%,39% 8%,39% 92%,12% 92%,12% 8%,61% 8%,88% 8%,88% 92%,61% 92%,61% 8%)}
+ .deckTools [data-op=next],.deckTools [data-op=prev]{--transport-shape:polygon(7% 7%,73% 50%,73% 8%,88% 8%,88% 92%,73% 92%,73% 50%,7% 93%)}
+ .deckTools [data-op=prev]::before{transform:rotate(180deg)}
+ .deckTools [data-op=stop]{--transport-shape:inset(14% round 1px)}
+ .deckTools [data-op=play]:enabled,.deckTools [data-op=pause]:enabled{background:var(--brand);color:#18211e;border-color:transparent}
+ .deckBrowse{border-top:1px solid var(--line);padding-top:.85rem}
+ .deckLibrary button{border-radius:2rem;padding-inline:.85rem;font-size:.875rem}
+ .deckLibrary button[aria-pressed=true]{border-color:var(--brand);color:var(--ink);box-shadow:inset 0 0 0 1px var(--brand)}
+ .deckResults .deckRow button:first-child{display:grid;gap:.15rem;line-height:1.3}
+ .deckRow .deckRowArtist{font-size:.82rem;font-weight:400}
+ @media(forced-colors:active){.deckTools button::before{background:ButtonText;forced-color-adjust:none}.deckTools button:disabled::before{background:GrayText}}
+ .radioGroup,.musicDecks,.deck{grid-template-columns:minmax(0,1fr)}
+ .deckHead{flex-wrap:wrap}.deckHead h2{flex:1}
+ .deckSearch{display:grid;grid-template-columns:minmax(0,1fr) auto}
+ .deckSearch input{width:100%}.deckConnection,.deckStatus{overflow-wrap:anywhere}
+ .deckRow button:first-child{white-space:normal}.deckRow button:not(:first-child){flex:none}
+ .deck :is(progress,input[type=range]){display:block;max-width:100%}
+ .player>div:not(.nativeMeter){min-width:0}.nativeMeter{flex-shrink:0}
+ @media(min-width:960px){
+  main>.radioGroup{display:contents}
+  main>.radioGroup>.radioCard{grid-area:1/1}
+  main>.radioGroup>.catalogCard{grid-area:2/1}
+  main>.eventsCard{grid-area:1/2}
+  main>.libraryCard{grid-area:2/2}
+  main>.radioGroup>.musicDecks{grid-area:3/1/4/-1;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;row-gap:0}
+  main>.radioGroup>:is(.radioCard,.catalogCard),main>:is(.eventsCard,.libraryCard){
+    align-self:stretch;padding:clamp(1.25rem,1.8vw,1.65rem)
+  }
+  main>.radioGroup>.radioCard,main>.libraryCard{display:flex;flex-direction:column;align-items:stretch}
+  main>.radioGroup>.radioCard>.player{margin-block:clamp(.65rem,1.4vw,1.15rem);padding:1.15rem}
+  main>.radioGroup>.radioCard>label{margin-block:.45rem}
+  main>.radioGroup>.radioCard>button,main>.libraryCard>button{align-self:flex-start}
+  main>.radioGroup>.radioCard>#savePreset{margin-top:auto}
+  main>.libraryCard>p{margin:.5rem 0 1.15rem}
+  main>.libraryCard>#importSounds{margin-top:auto}
+  main>.libraryCard>#soundStatus:empty{display:none}
+  main>.radioGroup>.musicDecks>.deck{
+    display:grid;grid-template-rows:subgrid;grid-row:span 3;padding:clamp(1.25rem,1.8vw,1.65rem)
+  }
+  .deckHeading,.deckPlayback,.deckBrowse{min-width:0}
+  .deckHeading .deckHead{min-height:3rem}
+  .deckTimeline{display:flex;align-items:center;min-height:2rem}
+  .deckTimeline>input,.deckTimeline>progress{margin:0}
+  .deckHeading .deckConnection:not(:empty){margin-top:.55rem}
+  .deckPlayback{padding-block:.9rem 1rem}
+  .deckPlayback .deckMedia{padding:0 0 1rem;gap:.9rem}
+  .deckPlayback .deckTools{margin:.65rem 0 0;gap:.5rem}
+  .deckBrowse{padding-top:1rem;border-top:1px solid var(--line)}
+  .deckBrowse form{margin:0}.deckBrowse .deckLibrary{margin:.75rem 0 0}
+  .deckBrowse :is(.deckResults,.deckStatus):not(:empty){margin-top:.75rem}
+  body>.output{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(12rem,1fr)}
+  .output>label{flex-wrap:wrap}
+ }
+
+/* Shared workbench chrome; each instrument keeps its own palette and scene. */
+html[data-skin=native]{--page:#151919;--surface:#222726;--ink:#f4f0e8;--muted:#b7c0b9;--line:#48524e;--accent:#ffba87}
+html[data-skin] body{font-family:"Instrument Sans","Segoe UI",system-ui,sans-serif}
+html[data-skin]:not([data-skin=layers]) body{max-width:79rem;margin:0 auto;padding:0 clamp(.75rem,3vw,2.4rem) 2.5rem;background:var(--page)}
+html[data-skin]:not([data-skin=layers]) header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:clamp(.65rem,2.8vw,2.5rem);padding:1.05rem 0;border-bottom:1px solid var(--line);margin-bottom:1.1rem}
+header h1{display:flex;align-items:center;gap:.22em;font-size:clamp(1.45rem,2vw,2rem);font-weight:730;letter-spacing:-.06em;line-height:1}
+.brandAudio{font-weight:460}
+.brandMark{display:inline-flex;align-items:center;justify-content:center;gap:2px;flex:none;width:1.25em;height:1.25em;margin-inline-end:.15em;background:var(--accent);border-radius:29%;color:var(--page)}
+.brandMark i{height:28%;width:2px;border-radius:4px;background:currentColor}
+.brandMark i:nth-child(2){height:48%}.brandMark i:nth-child(3){height:68%}.brandMark i:nth-child(4){height:38%}.brandMark i:last-child{height:18%}
+.sourceLinks{display:flex;gap:.3rem;flex-wrap:nowrap;justify-self:start;margin:0;padding-inline-start:clamp(.75rem,1.8vw,1.5rem);border-inline-start:1px solid var(--line)}
+html[data-skin] .sourceLinks button{background:transparent;color:var(--muted);border:0;border-radius:.45rem;padding:.45rem .65rem;font-size:.86rem;margin:0}
+html[data-skin] .sourceLinks button:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 8%,transparent)}
+html:is([data-skin=layers],[data-skin=studio],[data-skin=circuit]) .sourceLinks{display:none}
+html:is([data-skin=studio],[data-skin=circuit]) header .panelOptions{grid-column:3}
+html[data-skin] header .panelOptions{gap:.4rem}
+html[data-skin] header select{border-radius:1.5rem;padding-inline:.75rem;min-height:44px;font-size:.86rem}
+html[data-skin] section:not(.layerPlane),html[data-skin] dialog{border:1px solid color-mix(in srgb,var(--ink) 17%,var(--surface));background:var(--surface);border-radius:1.05rem;box-shadow:none}
+html[data-skin] dialog{box-shadow:0 1.25rem 5rem #0008;padding:1.35rem}
+section h2,dialog h2{letter-spacing:-.038em;font-size:clamp(1.18rem,1.65vw,1.48rem);line-height:1.16;font-weight:650}
+html[data-skin] :is(button,select,input[type=search]){transition:background-color .15s,border-color .15s,color .15s}
+html[data-skin] :is(select,input[type=search]){background:var(--page);color:var(--ink);border-color:var(--line)}
+html[data-skin] option{background:var(--page);color:var(--ink)}
+html[data-skin] input::placeholder{color:var(--muted)}
+html[data-skin] button:enabled:not(.layerEnter){color:var(--ink);background:color-mix(in srgb,var(--surface) 88%,var(--ink));border-color:var(--line)}
+html[data-skin] button:enabled:not(.layerEnter):hover{border-color:var(--accent);background:color-mix(in srgb,var(--surface) 82%,var(--ink))}
+html[data-skin] button:disabled{background:var(--surface);color:var(--muted);border-color:var(--line)}
+html[data-skin] button[aria-pressed=true]:enabled{color:var(--accent);border-color:var(--accent)}
+html[data-skin] .sourceLinks button:enabled{color:var(--muted);background:transparent}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+:is(#radioHeading,#spotifyDeck,#youtubeDeck){scroll-margin-top:1rem}
+body>.output,.layerContents .output,#sceneDock>.output{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.58fr) auto;gap:.85rem 1.75rem;align-items:center;padding:1rem 1.35rem;margin:0 0 1.05rem}
+.routeIdentity{display:flex;align-items:center;gap:.8rem}
+.routeIdentity>div{min-width:0}
+.routeIcon{display:grid;place-items:center;flex:none;width:2.65rem;aspect-ratio:1;border:1px solid var(--line);border-radius:50%;color:var(--accent)}
+.routeIcon::before{margin:0;width:1.3rem;height:1.3rem}
+.output .routeIdentity h2,.masterLevel>span,.routeFields label>span{font-size:.77rem;line-height:1.2;font-weight:550;letter-spacing:.015em;color:var(--muted);margin:0}
+.output #outputName{font-size:clamp(.98rem,1.35vw,1.17rem);line-height:1.28;display:block;margin-top:.18rem}
+.output label.masterLevel{margin:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:.6rem;row-gap:0}
+.masterLevel span{grid-row:1;grid-column:1}.masterLevel output{grid-row:1;grid-column:2}
+.masterLevel input{grid-row:2;grid-column:1/-1;width:100%}
+.masterLevel output,.radioCard output{font:600 .83rem/1.3 ui-monospace,Consolas,monospace;min-width:3ch}
+input[type=range]{accent-color:var(--accent);cursor:pointer}
+:is(#volume,#radio_volume){--rail:color-mix(in srgb,var(--ink) 23%,var(--surface));--axis:90deg;appearance:none;background:transparent;min-width:0;height:36px}
+[dir=rtl] :is(#volume,#radio_volume){--axis:270deg}
+:is(#volume,#radio_volume)::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:linear-gradient(var(--axis),var(--accent) var(--amount),var(--rail) var(--amount))}
+:is(#volume,#radio_volume)::-moz-range-track{height:4px;border-radius:4px;background:var(--rail)}
+:is(#volume,#radio_volume)::-moz-range-progress{height:4px;border-radius:4px;background:var(--accent)}
+:is(#volume,#radio_volume)::-webkit-slider-thumb{appearance:none;width:15px;height:15px;margin-top:-5.5px;border:2px solid var(--surface);border-radius:50%;background:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+:is(#volume,#radio_volume)::-moz-range-thumb{box-sizing:border-box;width:15px;height:15px;border:2px solid var(--surface);border-radius:50%;background:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+@media(forced-colors:active){:is(#volume,#radio_volume){appearance:auto}}
+.routeActions{display:flex;align-items:center;gap:.4rem}
+.routeActions button{margin:0;line-height:1.22;font-size:.86rem}
+#routeToggle::after{content:"";display:inline-block;width:.4rem;height:.4rem;margin-inline-start:.6rem;vertical-align:.15em;border-inline-end:1.5px solid;border-bottom:1.5px solid;transform:rotate(45deg)}
+#routeToggle[aria-expanded=true]::after{transform:rotate(225deg);vertical-align:-.05em}
+.output .routeFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem 1.2rem;align-items:center;grid-column:1/-1;border-top:1px solid var(--line);padding-top:1rem}
+.routeFields label{display:grid;gap:.32rem;margin:0}
+.routeFields select{width:100%}
+.micCheck{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.micCheck output{text-align:start;min-width:0}
+#status,#usbInputs{font-size:.9rem}
+html[data-skin=native] .radioCard{--page:#f4f1e7;--surface:#e9e7da;--ink:#202a23;--line:#a3aa9d;--accent:#8d431d;--muted:#4e594d;color:var(--ink);color-scheme:light;border-color:#e9e7da}
+html[data-skin=native] .radioCard .player{--ink:#f4f2e7;--muted:#b6c4b8;--accent:#ffc09a;background:#192824;color:var(--ink);border:1px solid #293d32}
+.radioCard h2,.cardHeading h2,.catalogCard h2,.libraryCard h2{line-height:1.2}
+html[data-skin=native] .player{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.7rem 1rem}
+.player #nowPlaying{font-size:clamp(1.4rem,2.5vw,2.15rem);line-height:1.06;font-weight:640;letter-spacing:-.045em;display:block}
+#playState:not(:empty){margin-top:.4rem}
+#playState{font-size:.8rem}
+html[data-skin] #playerToggle:enabled{width:3.35rem;height:3.35rem;background:var(--accent);color:var(--page);border:0}
+html[data-skin=native] #playerToggle:enabled{color:#22271e}
+#playerToggle::before{width:1.25rem;height:1.25rem}
+.nativeMeter{font-size:.61rem;letter-spacing:.035em}
+.nativeMeter i{width:clamp(2rem,4vw,3.8rem);height:4px;background:#49574d}
+.nativeMeter i::after{background:#c5dba7}
+.radioCard label>span{font-size:.87rem;font-weight:550}
+.radioCard #savePreset{font-size:.85rem;border-radius:99px;margin-top:.8rem}
+.cardHeading{align-items:center;gap:.6rem}
+#events{margin-top:1.15rem}
+#events .eventRow{--cue:#aaccad;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem .7rem;align-items:center;margin:0;padding:.66rem 0;border-bottom:1px solid color-mix(in srgb,var(--ink) 14%,var(--surface))}
+#events .eventRow:last-child{border-bottom:0;padding-bottom:0}
+#events .eventRow:first-child{padding-top:0}
+#events .eventRow label{grid-column:1;grid-row:auto;display:flex;gap:.52rem;align-items:center;color:var(--ink);line-height:1.2;font-size:.87rem;font-weight:590;margin:0}
+#events .eventRow label::before{content:"";background:var(--cue);width:.55rem;height:.55rem;flex:none;clip-path:polygon(15% 0,95% 50%,15% 100%)}
+#events .eventRow[data-event=complete]{--cue:#9ecbdd}
+#events .eventRow[data-event=complete] label::before{clip-path:polygon(10% 0,100% 0,78% 39%,100% 70%,25% 70%,25% 100%,10% 100%)}
+#events .eventRow[data-event=pause]{--cue:#e5b776}
+#events .eventRow[data-event=pause] label::before{clip-path:polygon(0 0,38% 0,38% 100%,0 100%,0 0,62% 0,100% 0,100% 100%,62% 100%,62% 0)}
+#events .eventRow[data-event=error]{--cue:#e8988b}
+#events .eventRow[data-event=error] label::before{clip-path:polygon(50% 0,100% 92%,0 92%)}
+html:is([data-skin=tape],[data-skin=kiln],[data-skin=vector]) #events label::before{background:var(--accent)}
+#events .eventRow select{grid-column:1;min-width:0;width:100%;margin:0}
+#events .eventRow button{grid-area:2/2;align-self:center;min-width:0;margin:0;padding:.55rem .75rem;font-size:.82rem}
+#events .eventRow button[data-icon=stop]{border-color:var(--accent);color:var(--accent)}
+#events select,.radioCard select,form input[type=search]{border-radius:.5rem}
+#importUsb,.catalogCard nav button{font-size:.84rem}
+.catalogCard nav{gap:.45rem;margin-bottom:0}
+.catalogCard nav button{border-radius:2rem}
+.catalogCard form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem}
+.catalogCard input[type=search]{min-width:0;width:100%}
+.libraryCard p{color:var(--muted);font-size:.88rem}
+.libraryCount{font:500 .84rem/1.8 ui-monospace,monospace;color:var(--muted);border:1px solid var(--line);border-radius:1rem;padding:0 .6rem}
+#libraryList{display:grid;list-style:none;padding:0;margin:0 0 .85rem;max-height:9rem;overflow:auto;scrollbar-width:thin}
+#libraryList li{display:flex;gap:.6rem;align-items:baseline;padding:.35rem 0;border-bottom:1px solid color-mix(in srgb,var(--ink) 14%,var(--surface));font-size:.85rem}
+#libraryList li::before{content:"♪";color:var(--accent);flex:none}
+html[data-skin] #importSounds:enabled{width:100%;border:1px dashed var(--line);background:transparent;color:var(--ink);padding:.8rem;border-radius:.65rem}
+html[data-skin] :is(#usbOk,#pairBluetooth,#radio):enabled{background:var(--accent);color:var(--page)}
+html[data-skin] .deckTools :is([data-op=play],[data-op=pause]):enabled{background:var(--brand);color:#18211e}
+html[data-skin] .deckLibrary button[aria-pressed=true]{color:var(--ink);border-color:var(--brand)}
+dialog::backdrop{background:#0b100fd9}
+@media(min-width:960px){
+ main>.radioGroup>:is(.radioCard,.catalogCard),main>:is(.eventsCard,.libraryCard),main>.radioGroup>.musicDecks>.deck{padding:clamp(1.35rem,2vw,1.8rem)}
+ html[data-skin=native] main>.radioGroup>.radioCard>.player{margin:.85rem 0 1rem;padding:clamp(.95rem,1.7vw,1.35rem)}
+ main>.eventsCard{display:flex;flex-direction:column}
+ main>.radioGroup>.radioCard>h2{display:flex;align-items:center;min-height:44px;margin-bottom:0}
+ main>.eventsCard>#events{display:grid;grid-template-rows:repeat(4,minmax(min-content,1fr));flex:1}
+}
+@media(max-width:959px){
+ html[data-skin]:not([data-skin=layers]) body{max-width:53rem}
+ html[data-skin]:not([data-skin=layers]) header{grid-template-columns:minmax(0,1fr) auto;gap:.4rem}
+ html[data-skin] .sourceLinks{display:none}
+ html:is([data-skin=studio],[data-skin=circuit]) header .panelOptions{grid-column:2}
+ body>.output,.layerContents .output,#sceneDock>.output{grid-template-columns:minmax(0,1fr) minmax(8rem,.65fr);gap:.65rem 1rem;padding:.95rem 1.05rem}
+ .routeActions{grid-column:1/-1}
+}
+@media(max-width:640px){
+ html[data-skin]:not([data-skin=layers]) body{padding-inline:.65rem}
+ html[data-skin]:not([data-skin=layers]) header{padding:.68rem 0;margin-bottom:.7rem}
+ html[data-skin] header h1{font-size:clamp(1.02rem,4.6vw,1.45rem)}
+ html[data-skin] header .panelOptions{width:clamp(9.8rem,56vw,15rem)}
+ html[data-skin] header select{padding-inline:.4rem;font-size:.79rem}
+ .brandMark{width:1.2em;height:1.2em;gap:1px}.brandMark i{width:1.6px}
+ body>.output,.layerContents .output,#sceneDock>.output{grid-template-columns:minmax(0,1.3fr) minmax(5.3rem,.8fr);gap:.55rem .7rem;padding:.8rem .85rem;margin-bottom:.7rem}
+ .routeIdentity{gap:.45rem}.routeIcon{width:1.9rem}.routeIcon::before{width:1rem}
+ .routeActions{gap:.4rem;flex-wrap:wrap}
+ .output .routeActions button,.output .micCheck button{width:auto;min-width:0;font-size:.78rem}
+ .output .routeFields{grid-template-columns:minmax(0,1fr)}
+ .output .routeFields #autoState{margin:0}
+ .radioCard label{gap:.5rem}.radioCard label span{flex-basis:32%}
+ html[data-skin=native] .player{grid-template-columns:auto minmax(0,1fr) auto;gap:.55rem}
+ html[data-skin] #playerToggle:enabled{width:2.75rem;height:2.75rem}
+ .nativeMeter div{gap:.2rem;margin:.23rem 0}.nativeMeter i{width:1.55rem}
+ .cardHeading{justify-content:space-between}
+ #events .eventRow{padding:.65rem 0}
+ .libraryCard #importSounds{margin-top:.5rem}
+}
+@media(max-width:360px){.routeIcon{display:none}.nativeMeter i{width:1rem}.nativeMeter{font-size:.55rem}}
+@media(min-width:641px){.layerWorld .layerPlane:nth-child(3):not(.entered){left:66.5%}}
+@media(prefers-reduced-motion:reduce){html[data-skin] :is(button,select,input[type=search]){transition:none}}
+</style><header><h1><span class="brandMark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>U1 <span class="brandAudio">Audio</span></h1>
+<nav class="sourceLinks"><button type="button" data-jump="radioHeading" data-i18n="Radio internetowe">Internet radio</button><button type="button" data-jump="spotifyDeck">Spotify</button><button type="button" data-jump="youtubeDeck">YouTube Music</button></nav>
+<div class="panelOptions"><label id="skinOption" hidden><select id="skin"></select></label><select id="language" aria-label="Language"></select></div></header>
 <div id="skinHost" hidden></div><nav id="sceneNav" hidden></nav><button id="sceneBack" data-i18n="Wstecz" hidden>Back</button><div id="sceneDock"></div>
-<section class="output"><div><h2 data-icon="speaker" data-i18n="Wyjście audio">Audio output</h2>
-<label><span data-i18n="Wejście audio"></span><select id="audio_in"></select></label><button id="checkInput" type="button" data-i18n="Test mikrofonu"></button> <output id="inputResult" aria-live="polite"></output><label><span data-i18n="Wyjście audio"></span><select id="audio_out"></select></label><strong id="outputName"></strong><div id="autoState"></div></div><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button><label><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
-<main><div class="radioGroup"><section class="radioCard"><h2 data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
+<section class="output"><div class="routeIdentity"><span class="routeIcon" data-icon="speaker" aria-hidden="true"></span><div><h2 data-i18n="Wyjście audio">Audio output</h2><strong id="outputName"></strong></div></div>
+<label class="masterLevel"><span data-i18n="Głośność">Głośność</span><input id="volume" type="range" min="0" max="100"><output for="volume"></output></label>
+<div class="routeActions"><button id="routeToggle" type="button" aria-controls="routeFields" aria-expanded="false" data-i18n="Urządzenia audio">Audio devices</button><button id="openBluetooth" data-icon="bluetooth" type="button" data-i18n="Paruj Bluetooth">Paruj Bluetooth</button></div>
+<div class="routeFields" id="routeFields" hidden><label><span data-i18n="Wejście audio"></span><select id="audio_in"></select></label><label><span data-i18n="Wyjście audio"></span><select id="audio_out"></select></label><div class="micCheck"><button id="checkInput" type="button" data-i18n="Test mikrofonu"></button><output id="inputResult" aria-live="polite"></output></div><div id="autoState"></div></div></section><p id="status" role="status"></p><p id="usbInputs" hidden></p>
+<main><div class="radioGroup"><section class="radioCard"><h2 id="radioHeading" data-icon="radio" data-i18n="Radio internetowe">Radio internetowe</h2>
 <div class="player"><button id="playerToggle" type="button" data-icon="play" aria-label="Play"></button>
-<div><strong id="nowPlaying"></strong><div id="playState"></div></div><div class="nativeMeter" aria-hidden="true"><div>L <i></i></div><div>R <i></i></div></div></div>
+<div><strong id="nowPlaying"></strong><div id="playState"></div></div><div class="nativeMeter" aria-hidden="true"><div>L <i></i></div><div>R <i></i></div></div>
+<div class="nativeScope" aria-hidden="true"><canvas id="nativeSpectrum"></canvas><div class="nativeScopeScale"><span>32 Hz</span><span>250</span><span>2k</span><span>16k Hz</span></div></div></div>
 <label><span data-i18n="Stacja">Stacja</span><select id="station"><option value="357">Radio 357</option>
 <option value="rns">Radio Nowy Świat</option></select></label>
 <label><span data-i18n="Głośność radia">Głośność radia</span><input id="radio_volume" type="range" min="0" max="100"><output for="radio_volume"></output></label>
@@ -1675,11 +2326,12 @@ header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
 <button data-i18n="Szukaj">Szukaj</button></form>
 <nav><button id="countries" data-i18n="Kraje">Kraje</button><button id="favorites" data-icon="heart" data-i18n="Ulubione">Ulubione</button></nav>
 <p id="catalogStatus" role="status"></p><div id="results"></div>
-<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section></div>
+<nav><button id="previous" hidden data-i18n="Wstecz">Wstecz</button><button id="next" hidden data-i18n="Dalej">Dalej</button></nav></section><div class="musicDecks"><section class="deck" id="spotifyDeck"></section><section class="deck" id="youtubeDeck"></section></div></div>
 <section class="eventsCard"><div class="cardHeading"><h2 data-icon="bell" data-i18n="Dźwięki drukarki">Dźwięki drukarki</h2><button id="importUsb" data-icon="usb" type="button" data-i18n="Importuj z USB">Importuj z USB</button></div><div id="events"></div>
 </section>
-<section class="libraryCard"><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2>
+<section class="libraryCard"><div class="cardHeading"><h2 data-icon="music" data-i18n="Moje dźwięki">Moje dźwięki</h2><span class="libraryCount" id="libraryCount" hidden></span></div>
 <p data-i18n="Pliki WAV i MP3">WAV / MP3</p>
+<ul id="libraryList" hidden></ul>
 <input id="soundFiles" type="file" hidden accept=".wav,.mp3" multiple>
 <button id="importSounds" data-icon="plus" type="button" data-i18n="Dodaj dźwięki">Dodaj dźwięki</button>
 <p id="soundStatus" role="status"></p>
@@ -1701,6 +2353,20 @@ header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
 </main>
 <script src="/skins/meter.js"></script><script>
 const el=id=>document.getElementById(id);
+el('routeToggle').onclick=()=>{
+  const fields=el('routeFields');
+  fields.hidden=!fields.hidden;
+  el('routeToggle').setAttribute('aria-expanded',String(!fields.hidden));
+};
+document.querySelector('.sourceLinks').addEventListener('click',event=>{
+  const id=event.target.closest('button')?.dataset.jump;
+  if(!id)return;
+  const target=el(id), heading=target.matches('h2')?target:target.querySelector('h2');
+  if(!heading)return;
+  heading.tabIndex=-1;
+  heading.focus({preventScroll:true});
+  target.scrollIntoView({block:'start'});
+});
 // Keep translations local to the web UI; API identifiers remain unchanged.
 // English, Italian and Polish web localization contributed by ubaccu (Bottega3DLab).
 // Add a bundled skin here, then scope its CSS to html[data-skin="its-id"].
@@ -1838,7 +2504,7 @@ function applySkin(id){
 }
 function initSkins(){
   const select=el('skin');
-  for(const [id,title] of skins)select.add(new Option(title,id));
+  for(const [id,title] of skins)select.add(new Option(id==='native'?'Native':title,id));
   let saved;
   try{saved=localStorage.getItem('u1-audio-skin');}catch{}
   const linked=new URLSearchParams(location.hash.slice(1)).get('skin');
@@ -1857,6 +2523,7 @@ function initSkins(){
 const languageNames={"cs-CZ": "Čeština", "da-DK": "Dansk", "de-DE": "Deutsch", "el-GR": "Ελληνικά", "en-GB": "English", "es-ES": "Español", "fi-FI": "Suomi", "fr-FR": "Français", "he-IL": "עברית", "hu-HU": "Magyar", "id-ID": "Bahasa Indonesia", "it-IT": "Italiano", "nb-NO": "Norsk bokmål", "nl-NL": "Nederlands", "pl-PL": "Polski", "pt-BR": "Português (Brasil)", "pt-PT": "Português (Portugal)", "ro-RO": "Română", "ru-RU": "Русский", "sk-SK": "Slovenčina", "sv-SE": "Svenska", "tr-TR": "Türkçe", "uk-UA": "Українська", "vi-VN": "Tiếng Việt", "zh-CN": "简体中文", "zh-TW": "繁體中文"};
 const translations={
   "cs-CZ": {
+    "Urządzenia audio": "Zvuková zařízení",
     "Wygląd": "Vzhled",
     "Wyjście audio": "Zvukový výstup",
     "AutoConnect": "Automaticky připojit",
@@ -1940,6 +2607,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Mikrofon používá jiná aplikace."
   },
   "da-DK": {
+    "Urządzenia audio": "Lydenheder",
     "Wygląd": "Udseende",
     "Wyjście audio": "Lydudgang",
     "AutoConnect": "Forbind automatisk",
@@ -2023,6 +2691,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "En anden app bruger mikrofonen."
   },
   "de-DE": {
+    "Urządzenia audio": "Audiogeräte",
     "Wygląd": "Darstellung",
     "Wyjście audio": "Audioausgabe",
     "AutoConnect": "Automatisch verbinden",
@@ -2106,6 +2775,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Eine andere Anwendung verwendet das Mikrofon."
   },
   "el-GR": {
+    "Urządzenia audio": "Συσκευές ήχου",
     "Wygląd": "Εμφάνιση",
     "Wyjście audio": "Έξοδος ήχου",
     "AutoConnect": "Αυτόματη σύνδεση",
@@ -2189,6 +2859,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Το μικρόφωνο χρησιμοποιείται από άλλη εφαρμογή."
   },
   "en-GB": {
+    "Urządzenia audio": "Audio devices",
     "Wygląd": "Appearance",
     "Wyjście audio": "Audio output",
     "AutoConnect": "AutoConnect",
@@ -2272,6 +2943,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Another application is using the microphone."
   },
   "es-ES": {
+    "Urządzenia audio": "Dispositivos de audio",
     "Wygląd": "Apariencia",
     "Wyjście audio": "Salida de audio",
     "AutoConnect": "Conectar automáticamente",
@@ -2355,6 +3027,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Otra aplicación está usando el micrófono."
   },
   "fi-FI": {
+    "Urządzenia audio": "Äänilaitteet",
     "Wygląd": "Ulkoasu",
     "Wyjście audio": "Äänilähtö",
     "AutoConnect": "Yhdistä automaattisesti",
@@ -2438,6 +3111,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Toinen sovellus käyttää mikrofonia."
   },
   "fr-FR": {
+    "Urządzenia audio": "Appareils audio",
     "Wygląd": "Apparence",
     "Wyjście audio": "Sortie audio",
     "AutoConnect": "Connexion automatique",
@@ -2521,6 +3195,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Une autre application utilise le microphone."
   },
   "he-IL": {
+    "Urządzenia audio": "התקני שמע",
     "Wygląd": "מראה",
     "Wyjście audio": "פלט שמע",
     "AutoConnect": "חיבור אוטומטי",
@@ -2604,6 +3279,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "יישום אחר משתמש במיקרופון."
   },
   "hu-HU": {
+    "Urządzenia audio": "Hangeszközök",
     "Wygląd": "Megjelenés",
     "Wyjście audio": "Hangkimenet",
     "AutoConnect": "Automatikus csatlakozás",
@@ -2687,6 +3363,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Egy másik alkalmazás használja a mikrofont."
   },
   "id-ID": {
+    "Urządzenia audio": "Perangkat audio",
     "Wygląd": "Tampilan",
     "Wyjście audio": "Keluaran audio",
     "AutoConnect": "Hubungkan otomatis",
@@ -2770,6 +3447,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Mikrofon sedang digunakan oleh aplikasi lain."
   },
   "it-IT": {
+    "Urządzenia audio": "Dispositivi audio",
     "Wygląd": "Aspetto",
     "Wyjście audio": "Uscita audio",
     "AutoConnect": "Connessione automatica",
@@ -2853,6 +3531,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Un’altra applicazione sta usando il microfono."
   },
   "nb-NO": {
+    "Urządzenia audio": "Lydenheter",
     "Wygląd": "Utseende",
     "Wyjście audio": "Lydutgang",
     "AutoConnect": "Koble til automatisk",
@@ -2936,6 +3615,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "En annen app bruker mikrofonen."
   },
   "nl-NL": {
+    "Urządzenia audio": "Audioapparaten",
     "Wygląd": "Weergave",
     "Wyjście audio": "Audio-uitgang",
     "AutoConnect": "Automatisch verbinden",
@@ -3019,6 +3699,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Een andere toepassing gebruikt de microfoon."
   },
   "pl-PL": {
+    "Urządzenia audio": "Urządzenia audio",
     "Wygląd": "Wygląd",
     "Wyjście audio": "Wyjście audio",
     "AutoConnect": "Łącz automatycznie",
@@ -3102,6 +3783,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Inna aplikacja używa mikrofonu."
   },
   "pt-BR": {
+    "Urządzenia audio": "Dispositivos de áudio",
     "Wygląd": "Aparência",
     "Wyjście audio": "Saída de áudio",
     "AutoConnect": "Conectar automaticamente",
@@ -3185,6 +3867,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Outro aplicativo está usando o microfone."
   },
   "pt-PT": {
+    "Urządzenia audio": "Dispositivos de áudio",
     "Wygląd": "Aparência",
     "Wyjście audio": "Saída de áudio",
     "AutoConnect": "Ligar automaticamente",
@@ -3268,6 +3951,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Outra aplicação está a utilizar o microfone."
   },
   "ro-RO": {
+    "Urządzenia audio": "Dispozitive audio",
     "Wygląd": "Aspect",
     "Wyjście audio": "Ieșire audio",
     "AutoConnect": "Conectare automată",
@@ -3351,6 +4035,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "O altă aplicație folosește microfonul."
   },
   "ru-RU": {
+    "Urządzenia audio": "Аудиоустройства",
     "Wygląd": "Оформление",
     "Wyjście audio": "Аудиовыход",
     "AutoConnect": "Автоподключение",
@@ -3434,6 +4119,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Микрофон используется другим приложением."
   },
   "sk-SK": {
+    "Urządzenia audio": "Zvukové zariadenia",
     "Wygląd": "Vzhľad",
     "Wyjście audio": "Zvukový výstup",
     "AutoConnect": "Pripojiť automaticky",
@@ -3517,6 +4203,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Mikrofón používa iná aplikácia."
   },
   "sv-SE": {
+    "Urządzenia audio": "Ljudenheter",
     "Wygląd": "Utseende",
     "Wyjście audio": "Ljudutgång",
     "AutoConnect": "Anslut automatiskt",
@@ -3600,6 +4287,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "En annan app använder mikrofonen."
   },
   "tr-TR": {
+    "Urządzenia audio": "Ses aygıtları",
     "Wygląd": "Görünüm",
     "Wyjście audio": "Ses çıkışı",
     "AutoConnect": "Otomatik bağlan",
@@ -3683,6 +4371,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Mikrofon başka bir uygulama tarafından kullanılıyor."
   },
   "uk-UA": {
+    "Urządzenia audio": "Аудіопристрої",
     "Wygląd": "Вигляд",
     "Wyjście audio": "Аудіовихід",
     "AutoConnect": "Автопідключення",
@@ -3766,6 +4455,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Мікрофон використовує інша програма."
   },
   "vi-VN": {
+    "Urządzenia audio": "Thiết bị âm thanh",
     "Wygląd": "Giao diện",
     "Wyjście audio": "Đầu ra âm thanh",
     "AutoConnect": "Tự động kết nối",
@@ -3849,6 +4539,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "Một ứng dụng khác đang sử dụng micrô."
   },
   "zh-CN": {
+    "Urządzenia audio": "音频设备",
     "Wygląd": "外观",
     "Wyjście audio": "音频输出",
     "AutoConnect": "自动连接",
@@ -3932,6 +4623,7 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "其他应用正在使用麦克风。"
   },
   "zh-TW": {
+    "Urządzenia audio": "音訊裝置",
     "Wygląd": "外觀",
     "Wyjście audio": "音訊輸出",
     "AutoConnect": "自動連線",
@@ -4015,6 +4707,12 @@ const translations={
     "Inna aplikacja używa mikrofonu.": "其他應用程式正在使用麥克風。"
   }
 };
+Object.assign(translations['en-GB'],{
+  'Brak odtwarzacza na U1.':'Player not installed on U1.',
+  'W Spotify wybierz urządzenie U1 Audio, a następnie wklej link do utworu.':'Select U1 Audio in Spotify, then paste a track link.',
+  'Wklej link do utworu.':'Paste a track link.'
+});
+Object.assign(translations['pl-PL'],Object.fromEntries(['Brak odtwarzacza na U1.','W Spotify wybierz urządzenie U1 Audio, a następnie wklej link do utworu.','Wklej link do utworu.'].map(key=>[key,key])));
 const supported=Object.keys(languageNames);
 function resolveLocale(preference){
   const value=preference.toLowerCase().replace('_','-');
@@ -4125,12 +4823,19 @@ function controllerAction(action){
   const focused=document.activeElement;
   const index=controls.indexOf(focused);
   if(action==='back'){
-    if(dialog.open)controls[0].focus();
+    if(dialog.open){
+      if(dialog.id==='usbDialog'){
+        const action=el('usbOk').hidden?el('usbCancel'):el('usbOk');
+        if(!action.disabled)action.click();
+      }else dialog.close();
+    }
     else if(layerWorld && layerActive>=0)enterLayer(-1);
     else controls[Math.max(0,index-1)].focus();
   }else if(action==='activate'){
     if(index<0)controls[0].focus();
-    else if(focused.matches('button'))focused.click();
+    else if(focused.matches('button,input[type=checkbox]'))focused.click();
+    else if(focused.matches('select')&&focused.showPicker){try{focused.showPicker()}catch{}}
+    else if(focused.matches('input[type=search]'))focused.form?.requestSubmit();
   }else if(index>=0&&['left','right'].includes(action)&&focused.matches('select,input[type=range]')){
     const step=action==='right'?1:-1;
     if(focused.matches('select'))focused.selectedIndex=Math.max(0,Math.min(
@@ -4154,7 +4859,7 @@ function syncController(inputs){
   }
 }
 for(const event of ['focus','blur','visibilitychange'])
-  window.addEventListener(event,()=>{
+  (event==='visibilitychange'?document:window).addEventListener(event,()=>{
     syncController(state?.usb_inputs??[]);
     syncPointer(state?.usb_inputs??[]);
   });
@@ -4215,6 +4920,7 @@ function updatePreset(){
     }
     select.value=selected;
   }
+  musicDecks.forEach(deck=>deck.update());
   el('checkInput').disabled=!state.resolved_input;
   el('outputName').textContent=state.bluetooth_output?'Bluetooth · '+(state.bluetooth_name||state.bluetooth_output):
     state.speaker?(state.resolved_usb_output?.name||'USB Audio'):t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.');
@@ -4311,7 +5017,7 @@ async function load(mode,query='',offset=0){
 for(const [key,name] of Object.entries(events)){
   const row=document.createElement('div'), title=document.createElement('label'),
     select=document.createElement('select'), preview=document.createElement('button');
-  row.className="eventRow";title.htmlFor=key;
+  row.className="eventRow";row.dataset.event=key;title.htmlFor=key;
   title.textContent=t(name);select.id=key;select.setAttribute('aria-label',t(name));
   for(const [value,text] of Object.entries(options))select.add(new Option(t(text),value));
   select.onchange=()=>set(key,select.value);
@@ -4321,7 +5027,11 @@ for(const [key,name] of Object.entries(events)){
 }
 for(const key of ['volume','radio_volume']){
   const slider=el(key);
-  slider.oninput=()=>slider.nextElementSibling.value=slider.value+'%';
+  slider.oninput=()=>{
+    const percent=slider.value+'%';
+    slider.nextElementSibling.value=percent;
+    slider.style.setProperty('--amount',percent);
+  };
   slider.onchange=()=>set(key,Number(slider.value));
   slider.oninput();
 }
@@ -4370,6 +5080,15 @@ async function refreshSounds(){
   const version=JSON.stringify(sounds);
   if(version===libraryVersion)return;
   libraryVersion=version;
+  const list=el('libraryList');
+  list.replaceChildren(...sounds.map(sound=>{
+    const item=document.createElement('li');
+    item.textContent=sound.name;
+    return item;
+  }));
+  list.hidden=!sounds.length;
+  el('libraryCount').hidden=!sounds.length;
+  el('libraryCount').textContent=String(sounds.length);
   for(const key of Object.keys(events)){
     const select=el(key);
     const current=state?.[key]??select.value;
@@ -4463,20 +5182,232 @@ el('checkInput').onclick=()=>queue(async()=>{
     el('inputResult').textContent=result.busy?t('Inna aplikacja używa mikrofonu.'):'✓ '+result.frames+' @ '+result.sample_rate+' Hz';
   }catch{el('inputResult').textContent='✕ '+t('Test mikrofonu');}
 });
+const musicDecks=[];
+function buildMusicDeck(provider){
+  const spotify=provider==='spotify', root=el(provider+'Deck'), name=spotify?'Spotify':'YouTube Music';
+  const word=(pl,en)=>language==='pl-PL'?pl:en;
+  const make=(tag,cls,parent)=>{const n=document.createElement(tag);n.className=cls;parent.append(n);return n};
+  const heading=make('div','deckHeading',root), playback=make('div','deckPlayback',root), browse=make('div','deckBrowse',root);
+  const head=make('div','deckHead',heading), title=make('h2','',head);title.textContent=name;
+  const button=(parent,text,label,fn)=>{
+    const b=make('button','',parent);b.type='button';b.textContent=text;b.title=label;b.setAttribute('aria-label',label);
+    b.onclick=()=>Promise.resolve().then(fn).catch(()=>status.textContent=word('Nie udało się wykonać polecenia.','Command failed.'));return b;
+  };
+  const connect=spotify?button(head,'Connect','Spotify Connect',async()=>{
+    connect.disabled=true;
+    connection.textContent=word('Uruchamianie odbiornika…','Starting receiver…');
+    await send(available?{action:'music',provider}:{action:'spotify_install'});
+    update();
+  }):null;
+  const logout=spotify?button(head,'','Sign out',()=>send({action:'spotify_logout'})):null;
+  const connection=spotify?make('p','deckConnection',heading):null;
+  if(connection)connection.setAttribute('role','status');
+  const media=make('div','deckMedia',playback),art=make('div','deckArt',media),info=make('div','',media);
+  art.setAttribute('aria-hidden','true');const track=make('strong','',info),artist=make('p','deckArtist',info);
+  const timeline=make('div','deckTimeline',playback);
+  const bar=make(spotify?'input':'progress','',timeline);if(spotify){bar.type='range';bar.min=0;bar.step=1;}
+  bar.setAttribute('aria-label',name+' · '+word('Postęp odtwarzania','Playback progress'));
+  const stamp=make('span','deckTime',playback), tools=make('div','deckTools',playback);
+  const ctrl=(op,extra={})=>send({action:'music_control',provider,op,...extra});
+  const prev=button(tools,'','Previous',()=>ctrl('prev')),pause=button(tools,'','Play',()=>ctrl('playpause')),
+        next=button(tools,'','Next',()=>ctrl('next')),stop=button(tools,'','Stop',()=>ctrl('stop'));
+  prev.dataset.op='prev';pause.dataset.op='play';next.dataset.op='next';stop.dataset.op='stop';
+  const search=make('form','deckSearch',browse),input=make('input','',search);input.type='search';input.maxLength=100;
+  const find=make('button','',search);find.type='submit';
+  const library=make('div','deckLibrary',browse), status=make('p','deckStatus',browse);status.setAttribute('role','status');
+  const results=make('div','deckResults',browse);
+  let entries=[],view='',saved=[],version=0,sp={},waiting=false,lastStatus=0,available=false,canPlay=false,oldArt='';
+  try{saved=JSON.parse(localStorage.getItem('u1.music.'+provider)||'[]');if(!Array.isArray(saved))saved=[];}catch{}
+  function favorite(song){
+    saved=saved.some(x=>x.link===song.link)?saved.filter(x=>x.link!==song.link):[song,...saved].slice(0,100);
+    try{localStorage.setItem('u1.music.'+provider,JSON.stringify(saved));}catch{}
+    show(view==='saved'?saved:entries);
+  }
+  function show(rows){
+    entries=rows;results.replaceChildren();
+    for(const [chip,mode] of [[favorites,'saved'],[playlists,'playlists'],[albums,'albums'],[ytQueue,'queue']]){
+      if(chip)chip.setAttribute('aria-pressed',String(mode===view));
+    }
+    for(const [index,song] of rows.entries()){
+      const row=make('div','deckRow',results), label=[song.title,song.artist].filter(Boolean).join(' · ');
+      const play=button(row,'',label,()=>view==='queue'?ctrl('play_queued',{index,link:song.link}):ctrl('play',{item:song}));play.disabled=!canPlay;
+      make('span','',play).textContent=song.title||song.artist||song.link;
+      if(song.title&&song.artist)make('span','deckRowArtist',play).textContent=song.artist;
+      if(view==='queue'){
+        button(row,'×',word('Usuń z kolejki','Remove from queue'),()=>ctrl('dequeue',{index,link:song.link}));
+        continue;
+      }
+      const add=button(row,'+',word('Dodaj do kolejki','Add to queue'),()=>ctrl('enqueue',{item:song}));
+      add.disabled=!canPlay||(spotify&&!song.link?.includes('/track/'));
+      button(row,saved.some(x=>x.link===song.link)?'★':'☆',word('Ulubione na tym urządzeniu','Device favorites'),()=>favorite(song));
+    }
+  }
+  async function load(mode){
+    const id=++version;view=mode;show([]);
+    if(mode==='saved'){status.textContent='';show(saved);return;}
+    status.textContent='…';
+    try{
+      const data=await request('/command',{action:'music_query',provider,mode,query:input.value.trim()});
+      if(id!==version)return;show(data);status.textContent=data.length?'':word('Brak wyników.','No results.');
+    }catch{if(id===version)status.textContent=spotify?word('Sprawdź połączenie z kontem Spotify i dostęp do katalogu.','Check your Spotify session and catalog access.'):word('Wyszukiwanie chwilowo niedostępne.','Search is temporarily unavailable.');}
+  }
+  search.onsubmit=e=>{e.preventDefault();if(input.value.trim())load('search');};
+  const favorites=button(library,'★','Favorites',()=>load('saved'));
+  let playlists,albums;
+  const ytQueue=!spotify?button(library,'Queue','Queue',()=>{++version;view='queue';status.textContent='';show(state?.music_player?.queue||[]);}):null;
+  if(spotify){
+    playlists=button(library,'Playlists','Playlists',()=>load('playlists'));albums=button(library,'Albums','Albums',()=>load('albums'));
+    bar.onchange=()=>ctrl('seek',{position:Math.round(Number(bar.value)*1000)});
+    bar.setAttribute('aria-label','Spotify · Seek');
+  }
+  const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+  function update(){
+    if(!state)return;
+    const active=state.playing===provider, yt=state.music_player||{};
+    if(!spotify){
+      ytQueue.textContent=word('Kolejka','Queue')+' ('+(yt.queue?.length||0)+')';
+      if(view==='queue'&&JSON.stringify(entries)!==JSON.stringify(yt.queue||[]))show(yt.queue||[]);
+    }
+    if(spotify&&active&&!document.hidden&&!waiting&&Date.now()-lastStatus>1800){
+      waiting=true;lastStatus=Date.now();request('/command',{action:'music_query',provider,mode:'status'}).then(data=>{
+        sp=data||{};waiting=false;update();
+      }).catch(()=>{waiting=false;sp={};});
+    }
+    if(!active)sp={};
+    const song=active?(spotify?sp.track:yt.track):null, live=spotify?!!sp.device_id:active;
+    const allow=!!state.speaker&&!!state.music_backends?.[provider]&&(!spotify||live);
+    if(allow!==canPlay){canPlay=allow;show(entries);}
+    available=!!state.music_backends?.[provider];
+    if(connect){
+      logout.hidden=!live;
+      logout.textContent=word('Wyloguj','Sign out');
+      connect.hidden=live;
+      connect.disabled=active||(!available?(!state.spotify_installable||state.spotify_install==='installing'):!state.speaker);
+      connect.textContent=live?word('Połączono','Connected'):active?word('Logowanie…','Signing in…'):word('Zaloguj się','Sign in');
+      if(!available&&state.spotify_installable)connect.textContent=state.spotify_install==='installing'?word('Instalowanie…','Installing…'):word('Zainstaluj Spotify','Install Spotify');
+      const code=sp.login_code||'';
+      const text=live?word('Konto Spotify połączone.','Spotify account connected.'):
+        active&&code?word('Otwórz spotify.com/pair i wpisz kod: ','Sign in at spotify.com/pair and enter code: ')+code:
+        active?word('Pobieranie kodu Spotify…','Getting Spotify login code…'):
+        state.spotify_install==='error'&&!available?word('Pobieranie odtwarzacza nie powiodło się. Spróbuj ponownie.','Player download failed. Try again.'):
+        !available?word('Na U1 brakuje odtwarzacza Spotify.','Spotify player is missing on the U1.'):
+        word('Zaloguj się kontem Spotify Premium.','Sign in with a Spotify Premium account.');
+      if(connection.textContent!==text||connection.dataset.url!==(sp.login_url||'')){
+        connection.dataset.url=sp.login_url||'';
+        connection.replaceChildren();
+        if(active&&code&&!live){
+          const address='spotify.com/pair', parts=text.split(address);
+          connection.append(parts[0]);
+          const link=make('a','',connection);link.href=sp.login_url||'https://spotify.com/pair';link.target='_blank';link.rel='noopener noreferrer';link.textContent=address;
+          connection.append(parts[1]);
+        }else connection.textContent=text;
+      }
+      playlists.disabled=albums.disabled=!live;
+    }
+    find.disabled=spotify&&!live;
+    input.placeholder=word('Szukaj utworu lub wykonawcy','Search songs or artists');input.setAttribute('aria-label',name+' · '+input.placeholder);
+    find.textContent=t('Szukaj');favorites.textContent='★ '+word('Ulubione','Favorites');
+    if(spotify){playlists.textContent=word('Moje playlisty','My playlists');albums.textContent=word('Moje albumy','My albums');}
+    track.textContent=song?.name||song?.title||(active&&spotify&&!live?word('Logowanie do Spotify','Spotify sign-in'):word('Wybierz utwór','Choose a song'));
+    artist.textContent=song?.artist_names?.join(', ')||song?.artist||(!available?t('Brak odtwarzacza na U1.'):!state.speaker?t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.'):'');
+    const cover=song?.album_cover_url||song?.cover||'';
+    if(cover!==oldArt){
+      oldArt=cover;art.replaceChildren();
+      if(cover.startsWith('https://')){const img=make('img','',art);img.alt='';img.referrerPolicy='no-referrer';img.onerror=()=>img.remove();img.src=cover;}
+    }
+    const duration=Math.max(0,Number(song?.duration||0)/(spotify?1000:1));
+    const pos=Math.max(0,spotify?Number(song?.position||0)/1000:active?yt.position||0:0);
+    bar.max=duration||1;
+    if(!spotify&&!duration&&active&&!yt.paused)bar.removeAttribute('value');
+    else if(document.activeElement!==bar)bar.value=duration?Math.min(pos,duration):0;
+    if(!spotify&&active&&!pos&&!yt.paused)artist.textContent=[song?.artist,word('Wczytywanie…','Loading…')].filter(Boolean).join(' · ');
+    stamp.textContent=clock(pos)+(duration?' / '+clock(duration):'')+(active&&!spotify&&yt.queue?.length?' · '+word('W kolejce','Queued')+' '+yt.queue.length:'');
+    const playing=!!song&&active&&!(spotify?sp.paused:yt.paused);
+    pause.dataset.op=playing?'pause':'play';pause.disabled=!song||!active;
+    for(const [control,label] of [[prev,word('Poprzedni utwór','Previous track')],[next,word('Następny utwór','Next track')],[stop,word('Zatrzymaj','Stop')],[pause,playing?word('Wstrzymaj','Pause'):word('Odtwórz','Play')]]){
+      control.title=label;control.setAttribute('aria-label',label);
+    }
+    for(const control of [connect,logout,favorites,playlists,albums,ytQueue]){
+      if(control){control.removeAttribute('aria-label');control.removeAttribute('title');}
+    }
+    prev.disabled=!active||(!spotify&&!yt.previous);next.disabled=!active||(!spotify&&!yt.queue?.length);stop.disabled=!active;
+    if(spotify)bar.disabled=!song||!duration;
+  }
+  return {update};
+}
+for(const provider of ['spotify','youtube'])musicDecks.push(buildMusicDeck(provider));
 el('language').replaceChildren(...supported.map(code=>new Option(languageNames[code],code)));
 applyLanguage();
 initSkins();
 let playerVisible=true;
 if('IntersectionObserver' in window)new IntersectionObserver(([entry])=>{playerVisible=entry.isIntersecting}).observe(el('playerToggle').parentElement);
+const drawNativeSpectrum=(()=>{
+  const canvas=el('nativeSpectrum'),ctx=canvas.getContext('2d');
+  if(!ctx)return ()=>{};
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  let painted=false,lastDraw=0,fill;
+  return frame=>{
+    const width=canvas.clientWidth,height=canvas.clientHeight;
+    if(!width||!height)return;
+    const dpr=Math.min(devicePixelRatio||1,2),w=Math.round(width*dpr),h=Math.round(height*dpr);
+    const resized=canvas.width!==w||canvas.height!==h;
+    if(resized||!fill){
+      canvas.width=w;canvas.height=h;
+      ctx.setTransform(w/width,0,0,h/height,0,0);
+      fill=ctx.createLinearGradient(0,0,0,height);
+      fill.addColorStop(0,'rgba(172,221,177,.55)');
+      fill.addColorStop(1,'rgba(106,180,146,.07)');
+      painted=false;
+    }
+    if(!frame.level){
+      if(painted)ctx.clearRect(0,0,width,height);
+      painted=false;return;
+    }
+    const now=performance.now();
+    if(reduced.matches&&painted&&!resized&&now-lastDraw<250)return;
+    lastDraw=now;painted=true;
+    ctx.clearRect(0,0,width,height);
+    const bands=frame.bands,dx=width/(bands.length-1),base=height-1;
+    const y=value=>base-value*(height-6);
+    ctx.beginPath();ctx.moveTo(0,y(bands[0]));
+    let peak=0;
+    for(let i=1;i<bands.length;i++){
+      ctx.lineTo(i*dx,y(bands[i]));
+      if(bands[i]>bands[peak])peak=i;
+    }
+    if(!bands[peak])return;
+    ctx.strokeStyle='#b9e8c1';ctx.lineWidth=1.5;ctx.lineJoin='round';ctx.stroke();
+    ctx.lineTo(width,height);ctx.lineTo(0,height);ctx.closePath();ctx.fillStyle=fill;ctx.fill();
+    ctx.beginPath();ctx.arc(peak*dx,y(bands[peak]),2.4,0,2*Math.PI);
+    ctx.fillStyle='#ddf9d8';ctx.fill();
+  };
+})();
 AudioMeter.start(()=>!document.hidden&&(skinPanel.skin==='native'?playerVisible:skinVisible),frame=>{
   if(layerWorld && layerActive<0)layerPlanes.forEach(plane=>plane.bands.forEach((bar,i)=>
-    bar.style.setProperty('--v',Math.max(.04,frame.bands[Math.round(i*122/17)]))));
-  if(skinPanel.skin==='native')document.querySelectorAll('.nativeMeter i').forEach((bar,i)=>{
-    bar.style.setProperty('--level',Math.min(1,Math.sqrt(frame.rms[i])));
-  });
+    bar.style.setProperty('--v',Math.max(.04,AudioMeter.bandPeak(frame.bands,i,plane.bands.length)))));
+  if(skinPanel.skin==='native'&&!document.hidden){
+    drawNativeSpectrum(frame);
+    document.querySelectorAll('.nativeMeter i').forEach((bar,i)=>{
+      bar.style.setProperty('--level',Math.min(1,Math.sqrt(frame.rms[i])));
+    });
+  }
 });
-refresh();refreshSounds().catch(()=>{});
-setInterval(()=>{if(!document.hidden){refresh();refreshSounds().catch(()=>{});}},2000);
+let lastLibraryRefresh = -Infinity;
+async function pollPanel(){
+  try{
+    if(!document.hidden){
+      await refresh();
+      if(performance.now()-lastLibraryRefresh>=15000){
+        lastLibraryRefresh=performance.now();
+        await refreshSounds();
+      }
+    }
+  }catch{
+    // Commands and status polling report their own errors. Retry the library on the next cycle.
+    lastLibraryRefresh=-Infinity;
+  }finally{setTimeout(pollPanel,2000);}
+}
+pollPanel();
 </script></html>"""
 
 

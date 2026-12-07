@@ -159,7 +159,7 @@ if ($action -eq 'install') { Start-Process ('http://' + $address + ':8766/') }
 """
 
 
-def build(source, target):
+def build(source, target, standalone=False):
     code = service_bytes(source)
     init = (source / 'S98u1-audio').read_text(encoding='utf-8')
     init = init.replace('set -eu', '# Managed by U1 Audio Paxx standalone installer\nset -eu')
@@ -167,6 +167,14 @@ def build(source, target):
     init = init.replace('u1-audio.pid', 'u1-audio-standalone.pid')
     init = init.replace('--fluidd-root /home/lava/fluidd', '')
     setup = SETUP.replace('@INIT@', repr(init.encode()))
+    if standalone:
+        start = setup.index('test -x /usr/local/bin/extended-pkg')
+        end = setup.index('exec /usr/bin/python3', start)
+        setup = setup[:start] + """test -d /home/lava && grep -qs ' /userdata ' /proc/mounts || {
+    echo 'Expected Snapmaker U1 layout with mounted user storage.' >&2
+    exit 1
+}
+""" + setup[end:]
     setup = setup.replace('@PAYLOAD@', '\n'.join(textwrap.wrap(
         base64.b64encode(gzip.compress(code, mtime=0)).decode(), 76)))
     setup = setup.replace('@SHA256@', hashlib.sha256(code).hexdigest())
@@ -193,26 +201,28 @@ If desired, turn SSH back off after verifying the panel.
                          'set "U1_AUDIO_SETUP_DIR=%~dp0"\r\n'
                          f'powershell.exe -NoProfile -Command "{command}"\r\npause\r\n')
         archive.writestr('setup.sh', setup)
-        archive.writestr('README.txt', readme)
+        archive.writestr('README.txt', readme.replace('an existing Paxx Extended Firmware installation', 'Snapmaker U1 with root SSH') if standalone else readme)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('out', type=Path)
+    parser.add_argument('--standalone', action='store_true', help='Build the firmware-independent SSH installer')
     gui = parser.add_mutually_exclusive_group()
     gui.add_argument('--exe', action='store_true', help='Also build a Windows GUI with PyInstaller')
     gui.add_argument('--linux', action='store_true', help='Also build a Linux x86-64 GUI with PyInstaller')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).resolve().parent
-    package = args.out / f'Paxx12-U1-Audio-{VERSION}-Windows-Setup.zip'
-    build(source, package)
+    prefix = 'U1-Audio-SSH' if args.standalone else 'Paxx12-U1-Audio'
+    package = args.out / f'{prefix}-{VERSION}-Windows-Setup.zip'
+    build(source, package, args.standalone)
     if args.exe or args.linux:
         import platform
         if args.linux and (sys.platform != 'linux' or platform.machine() != 'x86_64'):
             parser.error('--linux requires a Linux x86-64 build host')
         icon = source / ('paxx-speaker.png' if args.linux else 'paxx-speaker.ico')
-        name = f'Paxx12-U1-Audio-{VERSION}-Setup'
+        name = f'{prefix}-{VERSION}-Setup'
         platform_flags = ['--windowed', '--icon', str(icon)]
         if args.linux:
             name += '-Linux-x86_64'

@@ -52,6 +52,11 @@ window.AudioMeter = (() => {
     }
     return re.subarray(0, size / 2).map((v, i) => v * v + im[i] * im[i]);
   }
+  const binRanges = Array.from({length: count}, (_, i) => {
+    const bin = offset => Math.round(32 * (16000 / 32) ** ((i + offset) / (count - 1)) * size / rate);
+    const lo = Math.max(1, bin(-0.5));
+    return [lo, Math.max(lo, bin(0.5) - 1)];
+  });
   function analyse(buffer) {
     if (buffer.byteLength !== size * 4) return silence;
     const pcm = new DataView(buffer),
@@ -70,12 +75,7 @@ window.AudioMeter = (() => {
     const lp = power(frame.left),
       rp = power(frame.right);
     for (let i = 0; i < count; i++) {
-      const bin = (offset) =>
-        Math.round(
-          (32 * (16000 / 32) ** ((i + offset) / (count - 1)) * size) / rate,
-        );
-      const lo = Math.max(1, bin(-0.5)),
-        hi = Math.max(lo, bin(0.5) - 1);
+      const [lo, hi] = binRanges[i];
       let peak = 0;
       for (let k = lo; k <= hi; k++) peak = Math.max(peak, (lp[k] + rp[k]) / 2);
       const db = 10 * Math.log10(Math.max(1e-14, peak * (4 / size) ** 2));
@@ -108,5 +108,12 @@ window.AudioMeter = (() => {
       return performance.now() - received < 400 ? frame : silence;
     },
     analyse,
+    bandPeak(bands, column, columns) {
+      const first = Math.floor(column * bands.length / columns);
+      const end = Math.floor((column + 1) * bands.length / columns);
+      let peak = 0;
+      for (let i=first; i<end; i++) peak = Math.max(peak, bands[i]);
+      return peak;
+    },
   };
 })();

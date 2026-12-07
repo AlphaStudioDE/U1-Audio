@@ -73,7 +73,7 @@ def discover():
 class Setup:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title('U1 Audio • Paxx Setup')
+        self.root.title('U1 Audio • SSH Setup')
         icon = Path(__file__).with_name('paxx-speaker.ico')
         if icon.is_file() and sys.platform == 'win32':
             self.root.iconbitmap(default=str(icon))
@@ -98,7 +98,7 @@ class Setup:
         frame.pack(fill='both', expand=True)
         frame.columnconfigure(0, weight=1)
         ttk.Label(frame, text='U1 Audio', font=('Segoe UI', 22, 'bold')).grid(sticky='w')
-        ttk.Label(frame, text='Install on a Snapmaker U1 running Paxx Extended Firmware').grid(sticky='w', pady=(0, 16))
+        ttk.Label(frame, text='Select your Snapmaker U1 with root SSH enabled').grid(sticky='w', pady=(0, 16))
         ttk.Label(frame, text='Printer on your network').grid(sticky='w')
         self.list = ttk.Combobox(frame, state='readonly')
         self.list.grid(row=3, column=0, sticky='ew', pady=(5, 10))

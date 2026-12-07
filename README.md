@@ -4,6 +4,14 @@ U1 Audio adds configurable print chimes and internet radio to Snapmaker U1.
 Playback runs locally through a USB Audio Class speaker. The web panel provides
 Radio Browser search, country browsing and favorites.
 
+## U1 Audio 0.3.2
+
+[Download the Windows SSH installer and the Fluid, Bespok3D and Paxx12 packages](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.3.2).
+
+Enable root SSH on an idle U1, launch **U1-Audio-SSH-0.3.2-Setup.exe**, select the printer and click Install. The standalone installer needs mounted user storage, a writable init directory, Moonraker, Python and FFmpeg. Use the distribution package to update an integrated service. Removing the standalone service preserves sounds and settings.
+
+Fluid maintainers can integrate the overlay. Paxx12 maintainers can unpack the integration ZIP and users of that integration can install the service archive through Firmware Config. Bespok3D users can import the local .b3 package. The browser panel includes a PCM spectrum, compact mobile device controls and dedicated music player cards. Music playback depends on the corresponding runtime on the printer.
+
 ## Desktop installers for existing Paxx firmware
 
 Use one of these installers on your computer if your Snapmaker U1 already

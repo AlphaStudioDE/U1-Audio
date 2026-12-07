@@ -104,7 +104,7 @@ function tape() {
     g.restore();
   }
   txt(
-    "MONITOR     â€˘     " + (playing ? "PLAY" : "STOP"),
+    "MONITOR     ·     " + (playing ? "PLAY" : "STOP"),
     690,
     220,
     12,
@@ -150,7 +150,7 @@ function deck() {
   }
   line(400, 45, 400, 212, "#ffb16d", 2);
   txt("ON AIR    /    WAVEFORM", 37, 25, 12, "#c2afdc");
-  txt("RADIO     â€˘     STEREO", 37, 245, 12, "#afa4c6");
+  txt("AUDIO     ·     STEREO", 37, 245, 12, "#afa4c6");
   let x = 942,
     y = 133;
   dot(x, y, 108, "#373343");
@@ -184,17 +184,18 @@ function kiln() {
   for (let x = -150; x < 1700; x += 39) line(x, 265, x - 520, 32, "#393430");
   const angle = t * 0.93,
     center = 550;
-  function bead(a, k) {
+  function bead(a, k, peak) {
     const r =
       118 +
       50 * Math.cos(k * 0.071) +
-      (8 + 30 * signal.bands[Math.round((k * 122) / 50)]) *
+      (8 + 30 * peak) *
         Math.cos(8 * a + k * 0.03);
     return [center + r * Math.cos(a), 224 - 3.1 * k + 0.27 * r * Math.sin(a)];
   }
   for (let k = 0; k < 51; k++) {
+    const peak = AudioMeter.bandPeak(signal.bands, k, 51);
     const pts = Array.from({ length: 109 }, (_, j) =>
-      bead((j * Math.PI) / 54, k),
+      bead((j * Math.PI) / 54, k, peak),
     );
     path(
       pts,
@@ -204,7 +205,7 @@ function kiln() {
       2,
     );
   }
-  const [x, y] = bead(angle, 50);
+  const [x, y] = bead(angle, 50, AudioMeter.bandPeak(signal.bands, 50, 51));
   path(
     [
       [x - 12, y - 27],
@@ -334,7 +335,7 @@ function vector() {
 // the older ridges, while silence leaves space behind a short chime.
 const waterfallRows = [];
 const waterfallDuration = 4200;
-let lastWaterfallFrame;
+let lastWaterfallFrame, reducedWaterfall=false;
 function waterfall(now, frame) {
   while (waterfallRows.length && now-waterfallRows[0].at>=waterfallDuration)
     waterfallRows.shift();
@@ -396,7 +397,17 @@ function tick(now) {
   const next = AudioMeter.frame;
   if(api.skin==="waterfall"){
     if(api.reduced() && now-last<250)return;
-    if(waterfallRows.length || lastWaterfallFrame!==next)waterfall(now,next);
+    const reduce=api.reduced();
+    if(reduce){
+      if(lastWaterfallFrame!==next || !reducedWaterfall){
+        waterfallRows.length=0;
+        lastWaterfallFrame=undefined;
+        waterfall(now,next);
+      }
+    }else if(waterfallRows.length || lastWaterfallFrame!==next || reducedWaterfall){
+      waterfall(now,next);
+    }
+    reducedWaterfall=reduce;
     last=now;
     return;
   }

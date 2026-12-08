@@ -1,18 +1,46 @@
 # U1 Audio
 
-U1 Audio adds configurable print chimes and internet radio to Snapmaker U1.
-Playback runs locally through a USB Audio Class speaker. The web panel provides
-Radio Browser search, country browsing and favorites.
+Give your Snapmaker U1 a voice. Assign a sound to print start, finish, pause and errors, then tune into internet radio while you work. Control playback from your phone or computer and listen through the speaker connected to the printer.
 
-## U1 Audio 0.3.2
+[Download U1 Audio 0.3.2](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.3.2) · [Community update on the Snapmaker forum](https://forum.snapmaker.com/t/u1-audio-local-print-chimes-and-internet-radio-for-snapmaker-u1/44510/7)
 
-[Download the Windows SSH installer and the Fluid, Bespok3D and Paxx12 packages](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.3.2).
+![Native panel showing independent input and output selectors, print chimes and the live radio spectrum](screenshots/0.3.2/audio-devices.png)
 
-Enable root SSH on an idle U1, launch **U1-Audio-SSH-0.3.2-Setup.exe**, select the printer and click Install. The standalone installer needs mounted user storage, a writable init directory, Moonraker, Python and FFmpeg. Use the distribution package to update an integrated service. Removing the standalone service preserves sounds and settings.
+## Inside the web panel
 
-Fluid maintainers can integrate the overlay. Paxx12 maintainers can unpack the integration ZIP and users of that integration can install the service archive through Firmware Config. Bespok3D users can import the local .b3 package. The browser panel includes a PCM spectrum, compact mobile device controls and dedicated music player cards. Music playback depends on the corresponding runtime on the printer.
+**Pick the microphone and speaker separately.** A USB microphone can also expose a headphone jack. Choose the microphone under Audio In and your actual speaker under Audio Out, or leave either on Auto. U1 Audio remembers your selection when you reconnect the device.
 
-## Desktop installers for existing Paxx firmware
+**Find something to play.** Search Radio Browser by station or country, save favorites, or open the dedicated Spotify and YouTube Music players. Playback uses the selected output on the U1. The music players require their respective runtime components on the printer, and Spotify requires Premium.
+
+![Spotify and YouTube Music with search, playback controls and the YouTube Music queue](screenshots/0.3.2/music-players.png)
+
+### Three of the twelve skins
+
+**Waterfall** turns the measured audio spectrum into ridges that recede as the sound changes. Try a short print chime and then a radio station to see the difference.
+
+![Waterfall spectrum showing successive frequency measurements](screenshots/0.3.2/waterfall.png)
+
+| Studio | Light Circuit |
+| --- | --- |
+| ![Studio with a tuner, sampler and amplifier](screenshots/0.3.2/studio.png) | ![Light Circuit with three illuminated navigation targets](screenshots/0.3.2/circuit.png) |
+| Move between instruments on a miniature studio desk. | Navigate between controls in a digital space. |
+
+Native is the default. These screenshots come from the running demo panel with simulated devices and a test audio signal.
+
+## Install 0.3.2
+
+| Setup | Download |
+| --- | --- |
+| Standalone install from Windows | [SSH installer (.exe)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/U1-Audio-SSH-0.3.2-Setup.exe) |
+| Existing Bespok3D installation | [Signed package for local import (.b3)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/u1-audio-0.3.2-signed.b3) |
+| Paxx12 with Audio integrated into Firmware Config | [Offline service archive for USB](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/u1-audio-0.3.2.tar.gz) |
+| Firmware maintainers | [Fluid overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/Fluid-U1-Audio-0.3.2-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/Paxx12-U1-Audio-0.3.2-integracja.zip) |
+
+For a standalone installation, enable root SSH on an idle U1, open the installer, select your printer and click **Install**. It requires mounted user storage, a writable init directory, Moonraker, Python and FFmpeg. Use the distribution package to update an integrated service. Removing the standalone service preserves settings and sounds.
+
+Thanks to everyone who tested hardware, shared ideas and reported what happened on their own U1. Special thanks to [Bottega3DLab (ubaccu)](https://github.com/ubaccu) for the translations, Fluidd shortcut idea, Bluetooth testing and panel concept.
+
+## Earlier Paxx desktop installers (0.3.1)
 
 Use one of these installers on your computer if your Snapmaker U1 already
 runs Paxx Extended Firmware.

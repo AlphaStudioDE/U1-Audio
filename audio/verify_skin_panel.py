@@ -14,6 +14,7 @@ def verify(tmp):
     service.write_bytes(service_bytes(source))
     app = runpy.run_path(str(service))
     audio = app['Audio'](tmp / 'settings')
+    audio.pods.browse=lambda cmd: [dict(title='Przystanek Nauka',artist='Test',feed='https://example.org/rss')]
     heard = []
     audio.play = lambda kind, source, volume: setattr(audio, 'kind', kind) or True
     audio.chime = lambda event: heard.append(event) or True
@@ -32,6 +33,87 @@ def verify(tmp):
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
             page.goto(f'http://127.0.0.1:{server.server_port}/')
+            page.wait_for_function('!!state')
+            assert page.input_value('#design') == 'pulse'
+            page.evaluate("localStorage.setItem('u1-audio-skin','circuit')")
+            page.reload()
+            page.wait_for_selector('[data-page="podcast"]')
+            assert page.input_value('#design')=='pulse'
+            assert page.evaluate("localStorage.getItem('u1-audio-skin')")=='pulse'
+            assert not page.locator('#skinHost iframe').count()
+            for design in ('analog','mix','tape','phosphor','night','kiln','contour','waterfall','classic','glass','resonance','pulse'):
+                page.click('[data-page="devices"]')
+                page.select_option('#design',design)
+                for view in ('alerts','equalizer','devices','spotify','youtube','podcast','radio'):
+                    page.click(f'[data-page="{view}"]')
+                    if view=='podcast':
+                        page.wait_for_selector('#podcasts .podRow')
+                        assert page.is_visible('#podcasts form select')
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (design,view)
+                assert page.locator('#transport').is_visible()
+                assert not page.is_visible('.radioCard')
+                assert page.is_visible('#radioTabs') and page.is_visible('#rollStations')
+                assert page.is_visible('[data-page="devices"] svg')
+                assert 1 <= page.locator('#stationDirectory .stationRow').count() <= 5
+                if design == 'analog':
+                    page.wait_for_function("!document.querySelector('#rollStations').disabled", timeout=20000)
+                    presets = page.locator('#presets [data-number]')
+                    names = presets.locator(':scope > span').all_text_contents()
+                    assert names == page.locator('#station option').all_text_contents()
+                    presets.last.click()
+                    assert presets.locator(':scope > span').all_text_contents() == names
+                    page.wait_for_function("document.querySelector('#presets .presetSlot:last-child [data-number]').getAttribute('aria-pressed')==='true'", timeout=5000)
+                    presets.first.click()
+            page.click('[data-page="devices"]')
+            page.select_option('#design','classic')
+            page.reload()
+            page.wait_for_selector('#workspaceNav')
+            assert page.input_value('#design') == 'classic'
+            views = dict(radio='#radioTabs', spotify='#spotifyDeck', youtube='#youtubeDeck',
+                         alerts='#events', devices='#audio_in')
+            for width in (320,390,1280):
+                page.set_viewport_size({'width':width,'height':820})
+                for view in views:
+                    page.click(f'[data-page="{view}"]')
+                    assert [key for key, selector in views.items() if page.is_visible(selector)] == [view]
+                    assert page.is_visible('#libraryList') is False
+                    assert page.is_visible('#importSounds') == (view=='alerts')
+                    assert page.is_visible('#transport')
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            page.set_viewport_size({'width':1050,'height':780})
+            # The receiver and visualizer must stay put while browsing other sources.
+            for design in ('classic','tape','mix','night','phosphor','waterfall','contour','pulse','analog','kiln','glass','resonance'):
+                page.click('[data-page="devices"]')
+                page.select_option('#design', design)
+                for width in (320, 390, 920, 1360):
+                    page.set_viewport_size({'width':width,'height':820})
+                    overflow=page.evaluate("""() => ['radio','spotify','youtube','podcast','alerts','equalizer','devices'].filter(view=>{
+                      document.querySelector('button[data-page='+view+']').click();
+                      return document.documentElement.scrollWidth>innerWidth;
+                    })""")
+                    assert not overflow,(design,width,overflow)
+                    frames = page.evaluate('''() => ['radio','spotify','youtube','podcast','alerts','radio'].map(view=>{
+                      document.querySelector('button[data-page='+view+']').click();
+                      return ['#stage','.nativeScope','#mechanism','#signal','#skinHost'].flatMap(selector=>{
+                        const r=document.querySelector(selector).getBoundingClientRect();
+                        return [r.top,r.width,r.height].map(Math.round);
+                      });
+                    })''')
+                    assert all(frame == frames[0] for frame in frames), (design,width,frames)
+                    toolbar = page.evaluate('''() => ['randomTab','favorites','countries','randomTab'].map(id=>{
+                      document.getElementById(id).click();
+                      return ['search','query','favorites','randomTab','countries'].flatMap(key=>{
+                        const r=document.getElementById(key).getBoundingClientRect();
+                        return [r.left,r.top,r.width,r.height].map(Math.round);
+                      });
+                    })''')
+                    assert all(row == toolbar[0] for row in toolbar), (design,width,toolbar)
+            page.set_viewport_size({'width':1050,'height':780})
+            # Exercise the original spatial renderer and its shared controls separately.
+            page.goto(f'http://127.0.0.1:{server.server_port}/#skin=shortwave')
+            page.reload()
+            page.select_option('#skin','native')
+            page.wait_for_selector('#routeToggle')
             page.wait_for_function('!!state')
             assert page.input_value('#skin') == 'native'
             device_toggle = page.locator('#routeToggle')
@@ -156,7 +238,7 @@ def verify(tmp):
                     page.locator('.layerEnter').first.click()
                     continue
                 frame = page.frame_locator('iframe')
-                frame.locator('canvas').wait_for()
+                frame.locator('canvas').first.wait_for()
                 if skin in ('studio','circuit'):
                     page.wait_for_function("typeof document.querySelector('iframe').contentWindow.openDevice==='function'")
                     page.locator('#sceneNav button').nth(1).click()
@@ -168,6 +250,10 @@ def verify(tmp):
             page.click('#events button')
             page.wait_for_function('requests.then(()=>true)')
             assert heard == ['start']
+            # The Analog preset checks earlier in this run may have left radio on.
+            if audio.radio:
+                page.click('#playerToggle')
+                page.wait_for_function('state.radio===false')
             page.click('#playerToggle')
             page.wait_for_function('state.radio===true')
             page.select_option('#skin','studio')
@@ -188,7 +274,11 @@ def verify(tmp):
             page.goto(f'http://127.0.0.1:{server.server_port}/#skin=waterfall')
             page.reload()
             assert page.input_value('#skin') == 'waterfall'
-            page.select_option('#skin','circuit')
+            page.click('[data-page="devices"]')
+            page.select_option('#design','classic')
+            page.reload()
+            assert page.input_value('#design') == 'classic'
+            page.goto(f'http://127.0.0.1:{server.server_port}/#skin=circuit')
             page.reload()
             assert page.input_value('#skin') == 'circuit'
             page.set_viewport_size({'width':320,'height':640})

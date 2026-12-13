@@ -1,0 +1,145 @@
+name: U1 Audio desktop installers
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pyinstaller==6.22.3 paramiko==5.0.0 zeroconf==0.152.1
+      - run: python -m unittest discover -s audio
+      - run: python audio/build_paxx_user.py dist --standalone --exe
+      - run: python audio/build_paxx_user.py dist --exe
+      - name: Test launchers
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $p = Start-Process -FilePath $_.FullName -ArgumentList --smoke-test -WindowStyle Hidden -Wait -PassThru
+            if ($p.ExitCode) { throw 'Launcher test failed' }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+  linux:
+    needs: windows
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y python3-tk python3-venv xvfb xauth desktop-file-utils
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install 'pyinstaller==6.22.3' 'paramiko==5.0.0' 'zeroconf==0.152.1'
+      - name: Test and package
+        run: |
+          .venv/bin/python -m unittest discover -s audio
+          .venv/bin/python audio/build_paxx_user.py dist --standalone --linux
+          installer="$(find dist -maxdepth 1 -type f -name '*-Linux-x86_64' -print)"
+          xvfb-run -a "$installer" --smoke-test
+          file "$installer"
+      - name: Build and test Debian and AppImage packages
+        run: |
+          installer="$(find dist -maxdepth 1 -type f -name '*-Linux-x86_64' -print)"
+          version="$(PYTHONPATH=audio .venv/bin/python -c 'from paxx_addon import VERSION; print(VERSION)')"
+          app=u1-audio-ssh-setup
+          pkg="$RUNNER_TEMP/deb"
+          appdir="$RUNNER_TEMP/U1Audio.AppDir"
+          mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
+            "$pkg/usr/share/icons/hicolor/256x256/apps" "$appdir/usr/bin"
+          cat > "$pkg/DEBIAN/control" <<EOF
+          Package: $app
+          Version: $version
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: AlphaStudioDE <https://github.com/AlphaStudioDE/U1-Audio>
+          Depends: libc6 (>= 2.35), libx11-6, libxext6, libxft2, libxrender1
+          Description: U1 Audio installer for Snapmaker U1
+           Find a Snapmaker U1 and install, update or remove U1 Audio.
+          EOF
+          desktop="$pkg/usr/share/applications/$app.desktop"
+          cat > "$desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=U1 Audio – SSH Setup
+          Exec=$app
+          Icon=$app
+          Terminal=false
+          Categories=Utility;
+          EOF
+          desktop-file-validate "$desktop"
+          install -m 755 "$installer" "$pkg/usr/bin/$app"
+          install -m 644 audio/paxx-speaker.png "$pkg/usr/share/icons/hicolor/256x256/apps/$app.png"
+          deb="dist/${app}_${version}_amd64.deb"
+          dpkg-deb --root-owner-group --build "$pkg" "$deb"
+          sudo dpkg -i "$deb"
+          xvfb-run -a "$app" --smoke-test
+          sudo dpkg -r "$app"
+
+          install -m 755 "$installer" "$appdir/usr/bin/$app"
+          install -m 644 "$desktop" "$appdir/$app.desktop"
+          install -m 644 audio/paxx-speaker.png "$appdir/$app.png"
+          cat > "$appdir/AppRun" <<'EOF'
+          #!/bin/sh
+          exec "$(dirname "$0")/usr/bin/u1-audio-ssh-setup" "$@"
+          EOF
+          chmod +x "$appdir/AppRun"
+          tool="$RUNNER_TEMP/appimagetool"
+          curl --fail --location --silent --show-error \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$tool"
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  $tool" | sha256sum --check
+          chmod +x "$tool"
+          image="dist/U1-Audio-SSH-$version-Setup-Linux-x86_64.AppImage"
+          ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream "$appdir" "$image"
+          xvfb-run -a "$image" --appimage-extract-and-run --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: |
+            dist/*-Linux-x86_64.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+          if-no-files-found: error
+  macos:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pyinstaller==6.22.3 paramiko==5.0.0 zeroconf==0.152.1
+      - name: Build, test and archive the application
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python audio/build_paxx_user.py dist --standalone --macos
+          cd dist
+          name="$(basename ./*.app .app)"
+          "$name.app/Contents/MacOS/$name" --smoke-test
+          ditto -c -k --sequesterRsrc --keepParent "$name.app" "$name-macOS-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*-macOS-*.zip
+          if-no-files-found: error

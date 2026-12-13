@@ -85,27 +85,160 @@ window.AudioMeter = (() => {
   }
   let frame = silence,
     received = 0;
+  // A delayed request is not a silent PCM window. Hold only the last real
+  // measurement for a bounded interval. A successful silent frame wins immediately.
+  const staleMs=400;
+  // The printer sends independent PCM snapshots. Smooth display values only.
+  const buffers=[empty(),empty()];
+  let display=silence, fading=false, recoverUntil=0;
+  // Only a missing packet starts this envelope. Explicit silence and stop
+  // messages still take the normal path. Never extrapolate a beat.
+  function fadeGap(dt){
+    if(!display.level||display.level<.00001)return silence;
+    const out=display===buffers[0]?buffers[1]:buffers[0];
+    const gain=Math.exp(-dt/245);
+    out.source=display.source;
+    out.level=display.level*gain;
+    for(const key of ['rms','bands','left','right']){
+      const src=display[key],dst=out[key];
+      for(let i=0;i<src.length;i++)dst[i]=src[i]*gain;
+    }
+    return out;
+  }
+  function smooth(raw,dt,recovering){
+    // Pulse keeps a short visual tail across a quiet PCM window or missed poll.
+    // The raw monitor remains untouched, and a new source starts cleanly.
+    const pulse=document.documentElement.dataset.design==='pulse';
+    if(!raw.level&&(!pulse||display.level<.00002))return silence;
+    if(raw.level&&raw.source!==display.source)display=silence;
+    const out=display===buffers[0]?buffers[1]:buffers[0];
+    const attack=1-Math.exp(-dt/(recovering?105:31)),release=1-Math.exp(-dt/(pulse?(raw.level?145:175):92));
+    function follow(a,b){return a+(b-a)*(b>a?attack:release)}
+    out.source=raw.level?raw.source:display.source;
+    out.level=follow(display.level,raw.level);
+    for(let i=0;i<2;i++)out.rms[i]=follow(display.rms[i],raw.rms[i]);
+    for(let i=0;i<count;i++)out.bands[i]=follow(display.bands[i],raw.bands[i]);
+    // Never mix unrelated waveform phases. Follow their magnitudes.
+    const blend=recovering?attack:1-Math.exp(-dt/46);
+    for(const channel of ['left','right']){
+      const old=display[channel],src=raw[channel],dst=out[channel];
+      for(let i=0;i<size;i++){
+        const amp=Math.abs(old[i]);
+        dst[i]=(src[i]<0?-1:1)*(amp+(Math.abs(src[i])-amp)*blend);
+      }
+    }
+    return out;
+  }
+  const motion=matchMedia('(prefers-reduced-motion: reduce)');
   function start(visible, notify) {
-    async function poll() {
-      if (visible()) {
-        const cancel = new AbortController();
-        const timeout = setTimeout(()=>cancel.abort(), 900);
-        try {
-          const res = await fetch('/monitor.pcm',{cache:'no-store',signal:cancel.signal});
-          frame=res.status===200?analyse(await res.arrayBuffer()):silence;
-          received=performance.now();
-        } catch { frame=silence; }
-        finally { clearTimeout(timeout); }
-      } else frame=silence;
-      notify(frame);
-      setTimeout(poll, visible()?80:250);
+    let pending=false,last=0,dirty=true,prior=0,budget=30;
+    function schedule(){
+      if(!pending&&!document.hidden){pending=true;requestAnimationFrame(render)}
+    }
+    function render(now){
+      pending=false;
+      if(document.hidden||!visible()){last=0;display=silence;dirty=true;return}
+      const raw=now-received<staleMs?frame:silence;
+      const limit=motion.matches?4:budget;
+      const dt=now-last;
+      if(!dirty&&(raw.level||display.level)&&dt<1000/limit-1){if(!motion.matches)schedule();return}
+      if(!dirty&&!raw.level&&display===silence){if(!frame.level)fading=false;return}
+      const start=performance.now();
+      const gap=now-received>=staleMs&&frame.level>0;
+      const step=Math.min(90,dt||17);
+      if(gap){
+        fading=true;
+        recoverUntil=0;
+      }else if(fading){
+        fading=false;
+        recoverUntil=raw.level?now+320:0;
+      }
+      const recovering=now<recoverUntil;
+      display=motion.matches?raw:gap?
+        (now-received>=staleMs+1350?silence:fadeGap(step)):
+        smooth(raw,recovering?Math.min(step,40):step,recovering);
+      last=now;dirty=false;
+      try{notify(display)}finally{
+        const cost=performance.now()-start;
+        prior=prior*.86+cost*.14;
+        if(prior>7)budget=20;
+        else if(prior<4)budget=30;
+        if(display.level&&!motion.matches)schedule();
+      }
+    }
+    function invalidate(){dirty=true;schedule()}
+    window.addEventListener('resize',invalidate);
+    document.addEventListener('change',invalidate);
+    document.addEventListener('visibilitychange',invalidate);
+    const sources=['','radio','spotify','youtube','podcast','chime'];
+    function accept(bytes,source){
+      frame=bytes?analyse(bytes):silence;
+      if(frame!==silence)frame.source=source;
+      received=performance.now();
+      schedule();
+    }
+    let active;
+    const watching=()=>!document.hidden&&visible();
+    const disconnect=()=>active?.abort();
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)disconnect()});
+    window.addEventListener('pagehide',disconnect);
+    async function stream(reader){
+      // HTTP chunks can split a window, or contain several. Render the newest.
+      const packet=new Uint8Array(1+size*4);
+      let used=0;
+      while(watching()){
+        const {value,done}=await reader.read();
+        if(done)return;
+        let newest=null,source=-1;
+        for(let i=0;i<value.length;){
+          if(!used&&!value[i]){source=0;newest=null;i++;continue}
+          const n=Math.min(packet.length-used,value.length-i);
+          packet.set(value.subarray(i,i+n),used);
+          used+=n;i+=n;
+          if(used===packet.length){
+            source=packet[0];
+            if(!sources[source])throw Error('Invalid PCM source');
+            newest=packet.buffer.slice(1);
+            used=0;
+          }
+        }
+        if(source>=0)accept(newest,sources[source]);
+      }
+    }
+    async function poll(){
+      if(!watching()){
+        frame=silence;dirty=true;last=0;
+        setTimeout(poll,250);return;
+      }
+      active=new AbortController();
+      const started=performance.now();
+      let streaming=false;
+      const timer=setInterval(()=>{
+        if(!watching()||performance.now()-Math.max(received,started)>1500)disconnect();
+      },250);
+      try{
+        const headers=window.ReadableStream?{'X-Audio-Stream':'pcm-v1'}:{};
+        const res=await fetch('/monitor.pcm',{headers,cache:'no-store',signal:active.signal});
+        if(res.headers.get('X-Audio-Stream')==='pcm-v1'){
+          streaming=true;
+          await stream(res.body.getReader());
+        }else if(res.status===200||res.status===204){
+          accept(res.status===200?await res.arrayBuffer():null,res.headers.get('X-Audio-Source')||'');
+        }
+      }catch{ /* The 400 ms freshness limit also applies during reconnection. */ }
+      finally{clearInterval(timer);disconnect();active=null}
+      setTimeout(poll,streaming?120:Math.max(20,80-(performance.now()-started)));
     }
     poll();
   }
   return {
     start,
+    get display(){return display},
+    get visual(){
+      return fading||performance.now()<recoverUntil||performance.now()-received>=staleMs?display:frame;
+    },
     get frame() {
-      return performance.now() - received < 400 ? frame : silence;
+      return performance.now() - received < staleMs ? frame : silence;
     },
     analyse,
     bandPeak(bands, column, columns) {

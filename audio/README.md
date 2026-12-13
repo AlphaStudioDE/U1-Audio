@@ -1,12 +1,16 @@
-# U1 Audio
+# U1 Audio 1.0.0
 
-U1 Audio plays local chimes for print start, successful completion, pause and errors. It also plays Radio 357 and Radio Nowy Świat (Poland), FIP (France), Radio Swiss Jazz (Switzerland), and KEXP (USA). The web panel also searches Radio Browser by station name or country and stores favorites on the printer. Connect a USB Audio Class speaker to the printer. If the speaker is missing, the panel explains why playback cannot start. A second press of Preview stops that melody.
+Open **http://PRINTER_IP:8766/** on a trusted local network using your U1's numeric IPv4 address. Connect a USB Audio Class speaker and choose **Settings → Audio Out**. Select a separate microphone under **Audio In** if needed. Start at low volume.
 
-- **Paxx12 or Bespok3D**. Open **http://PRINTER_IP:8766/** in a browser on your local network. Use the printer's numeric IPv4 address. The panel is intended for a trusted local network. The touchscreen controls are included in the Fluid build.
-- **Bespok3D installation**. Open the local `.b3` package in Bespok3D Desktop, select the enrolled U1, and install. This build targets Snapmaker U1 firmware 2.1.2 with the built-in USB audio driver and FFmpeg/ALSA.
-- **USB installation**. Use the local firmware update menu with the Paxx12 Audio image built on the 2.1.2.159 rolling build 8d8af0d. The USB speaker can be connected when the update is finished. The printer starts the audio service automatically.
+Use **one** installation route per printer. Bespok3D users can import the signed package in Desktop. Paxx12 users can install the offline service through Firmware Config if their build includes the Audio integration. The Fluid overlay is for firmware builders. A standalone SSH installer is available for compatible systems without an integrated service. [Downloads and setup](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v1.0.0)
 
-A chime temporarily interrupts radio playback, which reconnects automatically afterward. Turning the printer off stops the radio. Chime assignments, station and both volume levels are saved. The radio requires an internet connection. Some printer warnings only appear as a paused print and use the pause chime.
+## Using this release
+
+- Choose any of twelve interfaces in Settings. Pulse is the default. The PCM stream drives the visualizations. A brief network interruption now causes a gradual fade and recovery.
+- Find radio stations by name, favorites, country or random selection. The suggested region can be overridden. Follow podcasts from the directory or a feed URL and resume episodes from saved progress.
+- Select an equalizer preset, adjust seven bands and choose an effect. Music starts at 5% and has a separate volume setting from radio and chimes.
+- Spotify requires Premium and go-librespot. YouTube Music needs the compatible runtime on the U1. Availability depends on the provider and installed firmware.
+- Assign sounds to print start, completion, pause and errors. Some warnings are reported as pauses. Chimes interrupt playback, then the service attempts to resume it. A podcast set to stop at print completion stays stopped.
 
 Install one audio package per printer. Each package starts a local service on port 8766. Neither a running PC nor a shell session is required during normal use.
 

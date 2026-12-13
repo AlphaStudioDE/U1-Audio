@@ -1,4 +1,4 @@
-"""Windows interface for the standalone Paxx Audio installer."""
+"""Desktop interface for the U1 Audio installer."""
 from concurrent.futures import ThreadPoolExecutor
 import base64
 import hashlib
@@ -117,7 +117,8 @@ class Setup:
         ttk.Label(frame, textvariable=self.status, wraplength=470).grid(
             row=9, column=0, columnspan=2, sticky='w', pady=(14, 0))
         self.root.after(80, self.poll)
-        self.root.after(100, self.scan)
+        if '--smoke-test' not in sys.argv:
+            self.root.after(100, self.scan)
 
     def poll(self):
         while not self.events.empty():
@@ -217,7 +218,7 @@ if __name__ == '__main__':
     app = Setup()
     if sys.argv[1:] == ['--smoke-test']:
         try:
-            app.root.update_idletasks()
+            app.root.update()
             assert app.root.winfo_ismapped()
             assert app.password.get() == 'snapmaker'
             assert b'@ACTION@' in Path(__file__).with_name('setup.sh').read_bytes()

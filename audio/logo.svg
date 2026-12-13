@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="U1 Audio">
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="#121217" stroke="#313137" stroke-width="2"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M25 37V69a26 26 0 0 0 52 0V37" stroke="#fff9ef" stroke-width="12"/>
+    <path d="M43 49v14m16-30v43" stroke="#ff5638" stroke-width="9"/>
+    <path d="m93 46 12-9v57" stroke="#ff5638" stroke-linejoin="round" stroke-width="12"/>
+  </g>
+</svg>

@@ -227,6 +227,57 @@ class AudioTest(unittest.TestCase):
                     self.assertEqual(wav.getframerate(), 48000)
                     self.assertEqual(wav.getnframes(), len(notes) * 8160)
 
+    def test_status_chime_resume(self):
+        from unittest.mock import Mock
+        def player(*args, **kwargs):
+            result=Mock(stdout=io.BytesIO(),returncode=None)
+            result.poll.side_effect=lambda: result.returncode
+            return result
+        for source in ('radio','podcast','youtube','spotify'):
+            for event in audio.EVENTS:
+                with self.subTest(source=source,event=event), tempfile.TemporaryDirectory() as tmp:
+                    service=audio.Audio(Path(tmp))
+                    service.settings.update(volume=5,radio_volume=5)
+                    service.output_pcm=lambda:'test'
+                    service.kind=source
+                    old=service.process=player()
+                    service.radio=source=='radio'
+                    service.monitor.frames=48000*7
+                    if source=='podcast':
+                        service.pods.current={'id':'item','url':'https://example.org/a.mp3'}
+                        service.pods.db['finish']=False
+                        service.pods.start=12
+                    if source=='youtube':
+                        service.decoder=player()
+                        service.music_queue=[{'title':'next'}]
+                    if source=='spotify':
+                        service.music_temp=tempfile.TemporaryDirectory()
+                        (Path(service.music_temp.name)/'audio').touch()
+                        service.spotify_api=Mock(side_effect=[
+                            dict(track={'uri':'song'},paused=False),{},
+                            dict(track={'uri':'song'},paused=True),{}])
+                    with patch.object(audio.subprocess,'Popen',side_effect=player), patch.object(audio.threading.Thread,'start'):
+                        try:
+                            self.assertTrue(service.printer_event(event))
+                            old.terminate.assert_called_once()
+                            self.assertEqual(service.kind,'chime')
+                            if event=='start':
+                                service.printer_event('pause')
+                            service.process.returncode=0
+                            service.tick()
+                            service.tick()
+                            self.assertEqual(service.kind,source)
+                            if source=='podcast':
+                                self.assertEqual(service.pods.start,19)
+                            if source=='youtube':
+                                self.assertEqual(service.music_frames,7*48000)
+                                self.assertEqual(service.music_queue,[{'title':'next'}])
+                            if source=='spotify':
+                                self.assertEqual([c.args[0] for c in service.spotify_api.call_args_list],
+                                    ['/status','/player/pause','/status','/player/resume'])
+                        finally:
+                            service.stop_child()
+
     def test_preview_toggles_current_chime_and_clears_on_exit(self):
         class Player:
             def __init__(self):
@@ -268,6 +319,49 @@ class AudioTest(unittest.TestCase):
             self.assertEqual(len(monitor.frame()), monitor.window_bytes)
         with patch.object(audio.time, 'monotonic', return_value=10.3):
             self.assertEqual(monitor.frame(), b'')
+
+    def test_rejected_radio_switch_preserves_music(self):
+        with tempfile.TemporaryDirectory() as d:
+            service = audio.Audio(Path(d))
+            for player in ('spotify', 'youtube'):
+                service.kind = player
+                with self.assertRaises(ValueError):
+                    service.command(dict(action='radio', station='missing', enabled=True))
+                self.assertEqual(service.kind, player)
+                with patch.object(service, 'output_pcm', return_value=None):
+                    service.command(dict(action='radio', station='357', enabled=True))
+                self.assertEqual(service.kind, player)
+
+    def test_same_radio_volume_preserves_stream(self):
+        with tempfile.TemporaryDirectory() as d:
+            service = audio.Audio(Path(d))
+            service.radio, service.kind = True, 'radio'
+            with patch.object(service, 'tick'), patch.object(service, 'stop_child') as stop:
+                service.command(dict(action='set', key='radio_volume', value=35))
+                stop.assert_not_called()
+                with self.assertRaises(ValueError):
+                    service.command(dict(action='set', key='radio_volume', value=35.0))
+
+    def test_equalizer_settings_and_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            service = audio.Audio(Path(d))
+            flat = audio.audio_outputs(service.settings['equalizer'], .05, 'hw:1')
+            self.assertNotIn('-filter_complex', flat)
+            for effect in audio.EFFECTS:
+                config = dict(effect=effect, bands=[-9, 0, 0, 3, 0, 0, 9])
+                service.command(dict(action='set', key='equalizer', value=config))
+                self.assertEqual(audio.Audio(Path(d)).settings['equalizer'], config)
+                args = audio.audio_outputs(config, .05, 'hw:1')
+                graph = args[args.index('-filter_complex') + 1]
+                self.assertIn('equalizer=f=1000:t=q:w=1:g=3', graph)
+                self.assertIn('volume=0.05,asplit=2', graph)
+                self.assertNotIn('-ar', args[:args.index('hw:1')])
+            for bad in [None, {}, dict(effect='unknown', bands=[0]*7),
+                        dict(effect='normal', bands=[0]*8),
+                        dict(effect='normal', bands=[True]*7),
+                        dict(effect='normal', bands=[10]*7)]:
+                with self.assertRaises(ValueError):
+                    service.command(dict(action='set', key='equalizer', value=bad))
 
     def test_radio_leaves_sample_rate_and_channels_to_stream_and_alsa(self):
         with tempfile.TemporaryDirectory() as directory:

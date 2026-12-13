@@ -140,7 +140,7 @@ function frame(now) {
   });
   const dt = Math.min(0.09, (now - last) / 1000);
   last = now;
-  const measurement = AudioMeter.frame;
+  const measurement = AudioMeter.visual;
   const energy = Math.sqrt(measurement.level);
   const targetX = active < 0 ? 0 : tracks[active], targetZ = active < 0 ? 0 : 13;
   const moving = Math.abs(camX-targetX) + Math.abs(camZ-targetZ) > .0001;

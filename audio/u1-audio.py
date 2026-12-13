@@ -29,7 +29,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SKIN_ASSETS = None  # Populated by build_service.py in standalone packages.
-SKIN_FILES = frozenset({'meter.js', 'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
+SKIN_FILES = frozenset({'console.js', 'meter.js', 'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
 
 
 def skin_asset(name):
@@ -137,7 +137,7 @@ STATIONS = {
 }
 DEFAULTS = dict(zip(EVENTS, MELODIES))
 SOUNDS_DIR = Path('/userdata/u1-audio/sounds')
-QUERY = 'http://127.0.0.1:7125/printer/objects/query?print_stats=state&webhooks=state'
+QUERY = 'http://127.0.0.1:7125/printer/objects/query?print_stats=state,print_duration&webhooks=state&virtual_sdcard=progress'
 CATALOG_SERVERS = ('de1.api.radio-browser.info', 'nl1.api.radio-browser.info')
 PAGE_SIZE = 16
 RADIO_AGENT = 'Snapmaker-U1-Fluid-Audio/1.0'
@@ -147,6 +147,22 @@ UNAVAILABLE_STREAMS = {
     ('dba1b7bc-6b92-409c-a543-8b42eec25636', 'https://streaming.shoutcast.com/100-hip-hop-and-rnb-fm'),
     ('3998f9ae-ed80-4319-8109-0acb29efb256', 'https://playerservices.streamtheworld.com/api/livestream-redirect/BHFMAAC.aac'),
 }
+
+
+def radio_art(item):
+    art = {}
+    for key in ('favicon', 'homepage'):
+        url = item.get(key)
+        if not isinstance(url, str) or not url or len(url) > 2048:
+            continue
+        try:
+            address = stream_address(url)
+        except ValueError:
+            continue
+        if address.port not in (None, 80, 443) or '.' not in address.hostname:
+            continue
+        art[key] = 'https://' + address.hostname + (address.path + ('?' + address.query if address.query else '') if key == 'favicon' else '/')
+    return art
 
 
 def catalog_station(item):
@@ -162,16 +178,20 @@ def catalog_station(item):
     except ValueError:
         return None
     name = ''.join(char for char in name if char.isprintable()).strip()[:90]
-    return {'id': key, 'name': name, 'url': url, 'codec': codec} if name else None
+    return {'id': key, 'name': name, 'url': url, 'codec': codec, **radio_art(item)} if name else None
 
 
-def catalog_page(mode, query, offset):
+def catalog_page(mode, query, offset, limit=PAGE_SIZE):
+    if mode == 'countries':
+        limit = 300
     params = {'hidebroken': 'true', 'order': 'clickcount', 'reverse': 'true',
-              'limit': PAGE_SIZE + 1, 'offset': offset}
+              'limit': limit + 1, 'offset': offset}
     path = 'stations/search'
     if mode == 'countries':
         path = 'countries'
         params.update(order='stationcount')
+    elif mode == 'world':
+        params.update(order='random', reverse='false')
     elif mode == 'country':
         params['countrycode'] = query
     else:
@@ -182,11 +202,11 @@ def catalog_page(mode, query, offset):
             request = urllib.request.Request(f'https://{host}/json/{path}?{options}',
                                              headers={'User-Agent': RADIO_AGENT})
             with urllib.request.urlopen(request, timeout=4) as response:
-                raw = json.loads(response.read(128 * 1024 + 1))
-            if not isinstance(raw, list) or len(raw) > PAGE_SIZE + 1:
+                raw = json.loads(response.read(max(128, 6 * limit) * 1024 + 1))
+            if not isinstance(raw, list) or len(raw) > limit + 1:
                 raise ValueError('Unexpected catalogue response')
             items = []
-            for item in raw[:PAGE_SIZE]:
+            for item in raw[:limit]:
                 if not isinstance(item, dict):
                     continue
                 if mode == 'countries':
@@ -196,10 +216,14 @@ def catalog_page(mode, query, offset):
                 elif item.get('hls') == 0:
                     codec = {'MP3': 'mp3', 'AAC': 'aac', 'AAC+': 'aac'}.get(item.get('codec'))
                     row = catalog_station({'id': item.get('stationuuid'), 'name': item.get('name'),
-                                           'url': item.get('url_resolved'), 'codec': codec})
+                                           'url': item.get('url_resolved'), 'codec': codec, **radio_art(item)})
                     if row and not any(entry['id'] == row['id'] for entry in items):
+                        if mode == 'world':
+                            iso = item.get('countrycode')
+                            if isinstance(iso, str) and re.fullmatch('[A-Z]{2}', iso):
+                                row['countrycode'] = iso
                         items.append(row)
-            return items, len(raw) > PAGE_SIZE
+            return items, len(raw) > limit
         except (OSError, ValueError, TypeError):
             continue
     raise OSError('Radio catalogue unavailable')
@@ -252,11 +276,11 @@ class RadioResponse(http.client.HTTPResponse):
         return version, int(status), reason[0] if reason else ''
 
 
-def relay_stream(url, pipe, cancel):
+def relay_stream(url, pipe, cancel, byte_offset=0):
     # Resolve and pin the address at connect time for each redirect. FFmpeg
     # receives audio on stdin and has no network protocol enabled for this input.
     try:
-        for _ in range(5):
+        for _ in range(8):
             if cancel.is_set():
                 return
             address = stream_address(url)
@@ -268,7 +292,10 @@ def relay_stream(url, pipe, cancel):
                 resource = address.path or '/'
                 if address.query:
                     resource += '?' + address.query
-                connection.request('GET', resource, headers={'User-Agent': RADIO_AGENT})
+                headers={'User-Agent': RADIO_AGENT}
+                if byte_offset:
+                    headers['Range']=f'bytes={byte_offset}-'
+                connection.request('GET', resource, headers=headers)
                 with connection.getresponse() as response:
                     if response.status in (301, 302, 303, 307, 308):
                         location = response.getheader('Location')
@@ -276,9 +303,15 @@ def relay_stream(url, pipe, cancel):
                             return
                         url = urljoin(url, location)
                         continue
-                    if response.status != 200:
+                    if response.status!=200 and not (byte_offset and response.status==206):
                         logging.warning('Radio stream at %s returned HTTP %d', address.hostname, response.status)
                         return
+                    remaining=byte_offset if response.status==200 else 0
+                    while remaining and not cancel.is_set():
+                        skipped=response.read1(min(65536,remaining))
+                        if not skipped:
+                            return
+                        remaining-=len(skipped)
                     while not cancel.is_set():
                         chunk = response.read1(8192)
                         if not chunk:
@@ -298,10 +331,15 @@ def relay_stream(url, pipe, cancel):
             pass
 
 
-def moonraker_state(previous):
+def moonraker_state(previous,pods=None):
+    if pods: pods.remaining=None
     try:
         with urllib.request.urlopen(QUERY, timeout=0.65) as response:
             status = json.load(response)['result']['status']
+        stats=status['print_stats']
+        progress=(status.get('virtual_sdcard') or {}).get('progress') or 0
+        if pods and stats['state']=='printing' and 0<progress<1 and stats.get('print_duration'):
+            pods.remaining=int(stats['print_duration']*(1-progress)/progress)
         return status['print_stats']['state'], status['webhooks']['state']
     except (OSError, ValueError, KeyError):
         pass
@@ -841,6 +879,36 @@ class UsbImport:
             self.update(status='cancelled' if self.cancel.is_set() else status, file='')
 
 
+EQ_HZ = (63, 160, 400, 1000, 2500, 6300, 12000)
+EFFECTS = {
+    'normal': '',
+    'analog': 'highpass=f=220,lowpass=f=4200,equalizer=f=1400:t=q:w=1:g=3',
+    'vinyl': 'highpass=f=35,equalizer=f=260:t=q:w=0.8:g=2,treble=g=-3:f=7000',
+    'concert': 'aecho=0.84:0.82:33|66|97:0.20|0.12|0.08',
+    'tape': 'lowpass=f=9200,vibrato=f=1.6:d=0.055',
+    'voice': 'highpass=f=110,equalizer=f=2400:t=q:w=0.9:g=3',
+    'night': 'acompressor=threshold=0.08:ratio=5:attack=8:release=280:makeup=1.4',
+    'compact': 'highpass=f=155,equalizer=f=330:t=q:w=1:g=2,equalizer=f=3000:t=q:w=1:g=2',
+}
+
+
+def audio_outputs(eq, gain, pcm, output_format=(), speed=1):
+    # One DSP chain for playback and the visualizer. Resample only the monitor.
+    filters = [EFFECTS[eq['effect']]] if EFFECTS[eq['effect']] else []
+    filters.extend(f'equalizer=f={hz}:t=q:w=1:g={db}'
+                   for hz, db in zip(EQ_HZ, eq['bands']) if db)
+    if speed != 1:
+        filters.insert(0,f'atempo={speed}')
+    if not filters:
+        return ['-af', f'volume={gain}', *output_format, '-f', 'alsa', pcm,
+                *monitor_output(gain)]
+    filters.extend(['alimiter=limit=0.96:level=false', f'volume={gain}', 'asplit=2[out][meter]'])
+    return ['-filter_complex_threads', '1', '-filter_complex', '[0:a:0]' + ','.join(filters),
+            '-map', '[out]', *output_format, '-f', 'alsa', pcm,
+            '-map', '[meter]', '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le',
+            '-f', 's16le', '-flush_packets', '1', 'pipe:1']
+
+
 def monitor_output(gain):
     return ['-map', '0:a:0', '-af', f'volume={gain}', '-ac', '2', '-ar', '48000',
             '-c:a', 'pcm_s16le', '-f', 's16le', '-flush_packets', '1', 'pipe:1']
@@ -851,6 +919,7 @@ class MonitorPCM:
     window_bytes = 2048 * 2 * 2
 
     def __init__(self):
+        self.updated = threading.Condition()
         self.latest = (0, b'')
         self.frames = 0
 
@@ -861,7 +930,9 @@ class MonitorPCM:
                 if not block:
                     return
                 self.frames += len(block) // 4
-                self.latest = (time.monotonic(), block.ljust(self.window_bytes, b'\0'))
+                with self.updated:
+                    self.latest = (time.monotonic(), block.ljust(self.window_bytes, b'\0'))
+                    self.updated.notify_all()
 
     def frame(self):
         stamp, block = self.latest
@@ -978,10 +1049,331 @@ def youtube_songs(query):
     return rows
 
 
+# Podcasts share the speaker, effects and PCM monitor with the other sources.
+def podcast_fetch(url, limit=6000000):
+    for _ in range(8):
+        u = stream_address(url)
+        cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+        conn = cls(u.hostname, u.port, timeout=8)
+        conn._create_connection = connect_public
+        try:
+            path = (u.path or '/') + ('?' + u.query if u.query else '')
+            conn.request('GET', path, headers={'User-Agent': RADIO_AGENT, 'Accept-Encoding':'identity'})
+            with conn.getresponse() as r:
+                if r.status in (301,302,303,307,308):
+                    url = urljoin(url, r.getheader('Location') or '')
+                    continue
+                if r.status != 200:
+                    raise ValueError('Podcast HTTP %d' % r.status)
+                data = r.read(limit+1)
+                if len(data) > limit:
+                    raise ValueError('Podcast feed too large')
+                return data
+        finally:
+            conn.close()
+    raise ValueError('Podcast redirects')
+
+
+def podcast_feed(url):
+    from xml.etree import ElementTree as ET
+    try:
+        channel = ET.fromstring(podcast_fetch(url)).find('channel')
+    except (ET.ParseError, LookupError) as exc:
+        raise ValueError('Invalid RSS') from exc
+    if channel is None:
+        raise ValueError('Expected RSS channel')
+    def field(node, name):
+        return (node.findtext('{*}'+name) or '').strip()[:300]
+    def image(node):
+        tag = node.find('{*}image')
+        return (tag.get('href') or field(tag,'url')) if tag is not None else ''
+    def artwork(node):
+        art = image(node)
+        return art if art.startswith(('https://','http://')) else ''
+    show = dict(feed=url, title=field(channel,'title'), artist=field(channel,'author'),
+                language=re.split('[-_]',field(channel,'language').lower())[0], cover=artwork(channel))
+    episodes = []
+    for item in channel.findall('item'):
+        link = next((e.get('url') for e in item.findall('enclosure')
+                     if e.get('url','').startswith(('https://','http://')) and
+                     not e.get('type','').startswith('video/')),None)
+        if not link:
+            continue
+        enclosure=next(e for e in item.findall('enclosure') if e.get('url')==link)
+        length=enclosure.get('length','')
+        mp3size=int(length) if length.isdigit() and len(length)<12 and enclosure.get('type')=='audio/mpeg' else 0
+        duration = 0
+        try:
+            for part in field(item,'duration').split(':'):
+                duration = duration*60 + int(float(part))
+        except (ValueError,OverflowError):
+            duration = 0
+        uid = hashlib.sha256((url+'\n'+(field(item,'guid') or link)).encode()).hexdigest()[:24]
+        episodes.append(dict(id=uid,url=link,mp3size=mp3size,title=field(item,'title') or show['title'],
+                             artist=show['title'],cover=artwork(item) or show['cover'],
+                             duration=max(0,duration),date=field(item,'pubDate'),feed=url))
+    if not episodes:
+        raise ValueError('No playable episodes')
+    return dict(show=show, episodes=episodes[:300])
+
+
+class Podcasts:
+    def __init__(self, path):
+        self.path = path / 'podcasts.json'
+        self.db = dict(follows={},history={},queue=[],speed=1,auto=False,finish=False,community={},upcoming=[])
+        try:
+            self.db.update(json.loads(self.path.read_text(encoding='utf8')))
+        except (OSError,ValueError,TypeError):
+            pass
+        self.current = None
+        self.resume = False
+        self.start = self.deadline = self.checkpoint = 0
+        self.cache = {}
+        self.remaining = None
+        self.lock = threading.BoundedSemaphore(3)
+
+    def store(self):
+        tmp = self.path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(self.db,ensure_ascii=False),encoding='utf8')
+        tmp.replace(self.path)
+
+    def browse(self, cmd):
+        if not self.lock.acquire(False):
+            raise ValueError('Podcast lookup busy')
+        try:
+            return self.lookup(cmd)
+        except (http.client.HTTPException, UnicodeError, KeyError, TypeError) as exc:
+            raise ValueError('Podcast lookup failed') from exc
+        finally:
+            self.lock.release()
+
+    def lookup(self, cmd):
+        feed = cmd.get('feed')
+        if feed:
+            if not isinstance(feed,str):
+                raise ValueError('Invalid RSS')
+            result = podcast_feed(feed)
+            return result
+        country = cmd.get('country','US')
+        term = cmd.get('term','')
+        if not isinstance(term,str) or not re.fullmatch('[A-Z]{2}',str(country)):
+            raise ValueError('Invalid search')
+        if cmd.get('episodes') and term:
+            data=json.loads(podcast_fetch('https://itunes.apple.com/search?'+urlencode(
+                dict(country=country,media='podcast',entity='podcastEpisode',term=term[:150],limit=25))))
+            return [dict(id=hashlib.sha256(r['episodeUrl'].encode()).hexdigest()[:24],url=r['episodeUrl'],
+                         feed=r.get('feedUrl') or r['episodeUrl'],title=r.get('trackName',''),
+                         artist=r.get('collectionName',''),duration=int(r.get('trackTimeMillis') or 0)//1000)
+                    for r in data['results'] if r.get('episodeUrl','').startswith(('https://','http://'))]
+        key = (country,term,cmd.get('genre',''))
+        cached = self.cache.get(key)
+        if cached and time.monotonic()-cached[0]<900:
+            return cached[1]
+        params = dict(country=country,media='podcast',entity='podcast',limit=30)
+        if cmd.get('genre'):
+            params['genreId']=cmd['genre']
+        results = []
+        if not term:
+            try:
+                if cmd.get('genre'):
+                    genre=int(cmd['genre'])
+                    chart=json.loads(podcast_fetch(
+                        f'https://itunes.apple.com/{country.lower()}/rss/toppodcasts/limit=25/genre={genre}/json'))
+                    ids=','.join(r['id']['attributes']['im:id'] for r in chart['feed']['entry'])
+                else:
+                    chart = json.loads(podcast_fetch(
+                        f'https://rss.marketingtools.apple.com/api/v2/{country.lower()}/podcasts/top/25/podcasts.json'))
+                    ids = ','.join(r['id'] for r in chart['feed']['results'])
+                if ids:
+                    results = json.loads(podcast_fetch('https://itunes.apple.com/lookup?'+
+                        urlencode(dict(id=ids,country=country))))['results']
+                    order = ids.split(',')
+                    results.sort(key=lambda r:order.index(str(r['collectionId'])) if str(r.get('collectionId')) in order else 999)
+            except (OSError,ValueError,KeyError,http.client.HTTPException):
+                pass
+        if not results and cmd.get('genre'):
+            return []
+        if not results:
+            results = json.loads(podcast_fetch('https://itunes.apple.com/search?'+
+                urlencode(dict(params,term=term[:150] or 'podcast'))))['results']
+        shows = [dict(title=r.get('collectionName',''),artist=r.get('artistName',''),
+                      feed=r['feedUrl'],date=r.get('releaseDate',''),apple=r.get('collectionViewUrl',''))
+                 for r in results if r.get('feedUrl','').startswith(('https://','http://'))]
+        if len(self.cache)>=16:
+            self.cache.pop(next(iter(self.cache)),None)
+        self.cache[key]=(time.monotonic(),shows)
+        return shows
+
+    def position(self,a):
+        if not self.current:
+            return 0
+        elapsed = a.monitor.frames/48000*self.db['speed'] if a.kind=='podcast' else 0
+        return int(self.start+elapsed)
+
+    def save_progress(self,a):
+        if self.current:
+            history = self.db['history']
+            history.pop(self.current['id'],None)
+            history[self.current['id']] = dict(self.current,position=self.position(a))
+            if len(history)>80:
+                del history[next(iter(history))]
+            self.store()
+            self.checkpoint=time.monotonic()
+
+    def status(self,a):
+        return dict(track=self.current,position=self.position(a),speed=self.db['speed'],
+                    auto=self.db['auto'],finish=self.db['finish'],remaining=self.remaining,
+                    timer=max(0,int(self.deadline-time.monotonic())),queued=len(self.db['queue']),
+                    paused=bool(self.current and a.kind!='podcast'),revision=self.checkpoint)
+
+    def start_episode(self,a,item,position=0):
+        pcm=a.output_pcm()
+        if not pcm:
+            a.notice='no_speaker'
+            return
+        stream_address(item['url'])
+        a.stop_child()
+        a.radio=False
+        self.current=item
+        self.start=max(0,int(position))
+        a.stream_cancel=threading.Event()
+        args=['/usr/bin/ffmpeg','-nostdin','-loglevel','error','-threads','1','-filter_threads','1',
+              '-protocol_whitelist','pipe','-format_whitelist','mp3,aac,mov,ogg,flac,wav',
+              '-i','pipe:0','-vn']
+        # MP3 enclosures usually have a byte length. Seek near the target
+        # and decode a small lead-in to avoid downloading hours of audio.
+        size=item.get('mp3size',0)
+        duration=item.get('duration',0)
+        near=0
+        if type(size)==int and duration>0 and 1500<size/duration<100000:
+            near=max(0,min(self.start,duration)-4)
+        offset=int(size*near/duration) if near else 0
+        if self.start:
+            args.extend(['-ss',str((self.start-near)/self.db['speed'])])
+        args.extend(audio_outputs(a.settings['equalizer'],a.settings['radio_volume']/100,pcm,
+                                  speed=self.db['speed']))
+        a.process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        a.kind='podcast'
+        a.notice=''
+        threading.Thread(target=a.monitor.drain,args=(a.process.stdout,),daemon=True).start()
+        threading.Thread(target=relay_stream,args=(item['url'],a.process.stdin,a.stream_cancel,offset),daemon=True).start()
+        self.save_progress(a)
+
+    def pause(self,a):
+        item,pos=self.current,self.position(a)
+        a.stop_child()
+        self.current,self.start=item,pos
+
+    def control(self,a,c):
+        op=c.get('op')
+        item=c.get('item',{})
+        if op in ('follow','community','play','enqueue'):
+            if not isinstance(item,dict) or not isinstance(item.get('title'),str):
+                raise ValueError('Invalid item')
+            stream_address(item.get('feed',''))
+            if op in ('follow','community'):
+                group=self.db['follows' if op=='follow' else 'community']
+                if item['feed'] in group:
+                    del group[item['feed']]
+                else:
+                    group[item['feed']]=item
+            else:
+                stream_address(item.get('url',''))
+                if not isinstance(item.get('id'),str) or type(item.get('duration'))!=int:
+                    raise ValueError('Invalid episode')
+                if op=='play':
+                    self.db['upcoming']=[e for e in c.get('following',[])[:20] if isinstance(e,dict) and
+                        isinstance(e.get('url'),str) and e.get('feed')==item['feed'] and
+                        isinstance(e.get('id'),str) and type(e.get('duration'))==int and
+                        e['url'].startswith(('https://','http://'))]
+                    self.start_episode(a,item,self.db['history'].get(item['id'],{}).get('position',0))
+                elif not any(x['id']==item['id'] for x in self.db['queue']):
+                    self.db['queue'].append(item)
+        elif op=='toggle' and self.current:
+            if a.kind=='podcast':
+                self.pause(a)
+            else:
+                self.start_episode(a,self.current,self.start)
+        elif op=='seek' and self.current:
+            pos=max(0,int(c['value']))
+            if self.current['duration']:
+                pos=min(pos,self.current['duration']-1)
+            if a.kind=='podcast':
+                self.start_episode(a,self.current,pos)
+            else:
+                self.start=pos
+                self.save_progress(a)
+        elif op=='speed' and c.get('value') in (.75,1,1.25,1.5,1.75,2):
+            running=a.kind=='podcast'
+            if running:
+                self.pause(a)
+            self.db['speed']=float(c['value'])
+            if running:
+                self.start_episode(a,self.current,self.start)
+        elif op in ('auto','finish'):
+            self.db[op]=bool(c.get('value'))
+        elif op=='timer':
+            self.deadline=time.monotonic()+int(c['value'])*60 if c.get('value') else 0
+        elif op in ('next','remove','queued'):
+            index=int(c.get('value',0))
+            if not 0<=index<len(self.db['queue']):
+                raise ValueError('No episode')
+            entry=self.db['queue'][index]
+            if op!='remove':
+                self.start_episode(a,entry,self.db['history'].get(entry['id'],{}).get('position',0))
+                if a.kind!='podcast':
+                    return
+            self.db['queue'].pop(index)
+        elif op=='stop':
+            if a.kind=='podcast':
+                a.stop_child()
+            self.current=None
+            self.deadline=0
+            self.resume=False
+        else:
+            raise ValueError('Unknown podcast command')
+        self.store()
+        self.checkpoint=time.monotonic()
+
+    def tick(self,a):
+        if self.deadline and not self.current and (a.kind or a.radio):
+            self.deadline=0
+        if self.deadline and time.monotonic()>=self.deadline:
+            self.control(a,dict(op='stop'))
+        if self.resume and not a.process:
+            self.resume=False
+            if self.current and not a.radio:
+                self.start_episode(a,self.current,self.start)
+        if a.kind!='podcast':
+            return
+        if a.process.poll() is None:
+            if time.monotonic()-self.checkpoint>15:
+                self.save_progress(a)
+            return
+        success=(a.process.returncode==0 and a.monitor.frames>0 and
+                 (not self.current.get('duration') or self.position(a)>=self.current['duration']*.95-10))
+        uid=self.current['id']
+        a.stop_child()
+        if success:
+            self.db['history'].pop(uid,None)
+            self.store()
+            if self.db['queue']:
+                self.control(a,dict(op='next'))
+            elif self.db['auto'] and self.db['upcoming']:
+                self.start_episode(a,self.db['upcoming'].pop(0))
+        else:
+            a.notice='playback_error'
+
+
 class Audio:
     def __init__(self, data, sounds=None):
         self.data = data
+        self.pods = Podcasts(data)
         self.spotify_install = 'idle'
+        self.decoder = None
+        self.spotify_reader = None
+        self.pending_music = None
+        self.music_frames = 0
         self.music_worker = None
         self.music_temp = None
         self.music_search_lock = threading.Lock()
@@ -995,7 +1387,7 @@ class Audio:
         self.usb_import = UsbImport(self.sounds)
         self.bluetooth = BluetoothOutput()
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.settings = dict(DEFAULTS, volume=55, radio_volume=35, station='357', reconnect_address='', audio_in='', audio_out='')
+        self.settings = dict(DEFAULTS, equalizer=dict(effect="normal", bands=[0]*7), volume=55, radio_volume=35, music_volume=5, station='357', reconnect_address='', audio_in='', audio_out='')
         self.favorites = {}
         try:
             saved = json.loads((data / 'settings.json').read_text())
@@ -1026,6 +1418,7 @@ class Audio:
         self.stream_cancel = None
         self.selected = None
         self.found = {}
+        self.regional = {}
         self.catalog = {'status': 'idle', 'ticket': 0}
         self.catalog_busy = False
 
@@ -1035,12 +1428,26 @@ class Audio:
         endpoint = resolve_endpoint(usb_endpoints('p'), self.settings['audio_out'])
         return endpoint['pcm'] if endpoint else None
 
+    def restart_output(self):
+        if self.kind=='podcast':
+            self.pods.pause(self)
+            if self.output_pcm():
+                self.pods.start_episode(self,self.pods.current,self.pods.start)
+            else:
+                self.notice='no_speaker'
+        elif self.kind in ('spotify','youtube'):
+            self.interrupt_music()
+            self.stop_child(keep_music=True)
+            self.resume_music()
+        elif not self.pods.current:
+            self.stop_child()
+        self.retry_at=0
+
     def select_output(self, address, name=None):
         self.bluetooth.name = name if address else None
         if self.bluetooth.address != address:
             self.bluetooth.address = address
-            self.stop_child()
-            self.retry_at = 0
+            self.restart_output()
 
     def reconnect_once(self):
         if not self.bluetooth.lock.acquire(blocking=False):
@@ -1068,6 +1475,11 @@ class Audio:
             stop.wait(15)
 
     def valid(self, key, value):
+        if key == 'equalizer':
+            return (isinstance(value, dict) and set(value) == {'effect','bands'}
+                    and isinstance(value['effect'], str) and value['effect'] in EFFECTS
+                    and isinstance(value['bands'], list) and len(value['bands']) == len(EQ_HZ)
+                    and all(type(db) is int and -9 <= db <= 9 for db in value['bands']))
         if key in ('audio_in', 'audio_out'):
             return isinstance(value, str) and (not value or bool(re.fullmatch('[a-f0-9]{64}', value)))
         if key == 'reconnect_address':
@@ -1076,15 +1488,17 @@ class Audio:
             return isinstance(value, str) and (value == 'off' or value in MELODIES or self.sounds.entry(value) is not None)
         if key == 'station':
             return isinstance(value, str) and value in STATIONS
-        return key in ('volume', 'radio_volume') and type(value) is int and 0 <= value <= 100
+        return key in ('volume', 'radio_volume', 'music_volume') and type(value) is int and 0 <= value <= 100
 
     def save(self, key, value):
         if not self.valid(key, value):
             raise ValueError('Invalid audio setting')
+        if key != 'station' and self.settings.get(key) == value:
+            return
         pending = self.settings | {key: value}
         self.store(pending, self.favorites)
         self.settings = pending
-        if self.radio and key in ('station', 'radio_volume'):
+        if self.radio and key in ('station', 'radio_volume', 'equalizer'):
             if self.kind == 'radio':
                 self.stop_child()
             self.retry_at = 0
@@ -1268,8 +1682,6 @@ class Audio:
                     privileges = dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[])
                 self.music_worker = subprocess.Popen([str(tool), '--config_dir', str(directory)],
                                                      env=dict(os.environ, HOME=str(directory)), **privileges)
-                flags = ['-f','s16le','-ar','44100','-ac','2','-i',str(fifo)]
-                pipe = None
             else:
                 import pwd
                 user = pwd.getpwnam('lava')
@@ -1282,24 +1694,72 @@ class Audio:
                      '--quiet','--no-progress','--socket-timeout','8','--retries','1',
                      '-f','bestaudio[ext=m4a][protocol=https]','-o','-',target],
                     stdout=subprocess.PIPE, user=user.pw_uid, group=user.pw_gid, extra_groups=[])
-                pipe = self.music_worker.stdout
-                flags = ['-protocol_whitelist','pipe','-f','mov','-i','pipe:0']
-            # The prototype caps the final PCM gain, independently of Spotify Connect volume.
-            gain = min(self.settings['radio_volume'], 5) / 100
-            try:
-                self.process = subprocess.Popen(['/usr/bin/ffmpeg','-nostdin','-loglevel','error',
-                    '-threads','1',*flags,'-nostats','-vn','-af',f'volume={gain}','-f','alsa',pcm,
-                    *monitor_output(gain)],
-                    stdin=pipe or subprocess.DEVNULL, stdout=subprocess.PIPE)
-                threading.Thread(target=self.monitor.drain,args=(self.process.stdout,),daemon=True).start()
-            finally:
-                if pipe:
-                    pipe.close()
-            self.kind = provider
-            self.notice = ''
+                # Keep the decoder and its pipe alive while a chime owns ALSA.
+                # Backpressure pauses decoding without downloading the song again.
+                with self.music_worker.stdout as pipe:
+                    self.decoder = subprocess.Popen(['/usr/bin/ffmpeg','-nostdin','-loglevel','error',
+                        '-threads','1','-protocol_whitelist','pipe','-f','mov','-i','pipe:0',
+                        '-vn','-ac','2','-ar','48000','-f','s16le','pipe:1'],
+                        stdin=pipe, stdout=subprocess.PIPE)
+            self.music_sink(provider,pcm)
         except (OSError, KeyError, ValueError):
             self.stop_child()
             raise
+
+    def music_sink(self, provider, pcm):
+        spotify = provider == 'spotify'
+        source = str(Path(self.music_temp.name)/'audio') if spotify else 'pipe:0'
+        gain = self.settings['music_volume']/100
+        self.process = subprocess.Popen(['/usr/bin/ffmpeg','-nostdin','-loglevel','error',
+            '-threads','1','-filter_threads','1','-f','s16le','-ar','44100' if spotify else '48000',
+            '-ac','2','-probesize','32','-analyzeduration','0','-i',source,'-vn',
+            *audio_outputs(self.settings['equalizer'],gain,pcm)],
+            stdin=subprocess.DEVNULL if spotify else self.decoder.stdout,stdout=subprocess.PIPE)
+        self.kind = provider
+        if self.music_paused and not spotify:
+            self.process.send_signal(signal.SIGSTOP)
+        threading.Thread(target=self.monitor.drain,args=(self.process.stdout,),daemon=True).start()
+        self.notice = ''
+
+    def interrupt_music(self):
+        if self.kind=='youtube':
+            self.music_frames += self.monitor.frames
+            self.pending_music = ('youtube',None)
+        elif self.kind=='spotify':
+            # Keep a reader while replacing the ALSA process so the FIFO never breaks.
+            if self.spotify_reader is None:
+                self.spotify_reader=os.open(Path(self.music_temp.name)/'audio',os.O_RDONLY|getattr(os,'O_NONBLOCK',0))
+            uri=None
+            try:
+                status=self.spotify_api('/status')
+                track=status.get('track') or {}
+                if track and status.get('paused') is False and not status.get('stopped'):
+                    self.spotify_api('/player/pause',{})
+                    uri=track.get('uri','')
+            except (OSError,ValueError):
+                logging.warning('Spotify pause unavailable, relying on FIFO backpressure')
+            self.pending_music=('spotify',uri)
+
+    def resume_music(self):
+        if not self.pending_music or self.process:
+            return
+        provider,info=self.pending_music
+        try:
+            pcm=self.output_pcm()
+            if not pcm:
+                raise ValueError('Audio Out unavailable')
+            self.music_sink(provider,pcm)
+            if provider=='spotify' and info is not None:
+                status=self.spotify_api('/status')
+                track=status.get('track') or {}
+                if status.get('paused') and track and track.get('uri','')==info:
+                    self.spotify_api('/player/resume',{})
+        except (OSError,ValueError) as error:
+            logging.warning('Music resume failed: %s',type(error).__name__)
+            self.stop_child()
+            self.notice='playback_error'
+        finally:
+            self.pending_music=None
 
     def save_spotify_session(self):
         if not self.music_temp or not self.spotify_port:
@@ -1323,11 +1783,14 @@ class Audio:
         except (OSError,ValueError) as error:
             logging.warning('Cannot save Spotify session (%s)', type(error).__name__)
 
-    def stop_child(self):
-        self.music_queue=[]
-        self.music_history=[]
-        self.music_track={}
-        self.music_paused=False
+    def stop_child(self, keep_music=False):
+        if self.kind=='podcast':
+            try:
+                self.pods.save_progress(self)
+            except OSError:
+                logging.warning('Cannot save podcast position')
+        self.pods.current=None
+        self.pods.resume=False
         self.monitor = MonitorPCM()
         if self.stream_cancel:
             self.stream_cancel.set()
@@ -1339,6 +1802,25 @@ class Audio:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        self.process = self.kind = None
+        self.preview_event = ''
+        if keep_music and self.pending_music:
+            return
+        self.pending_music=None
+        if self.spotify_reader is not None:
+            os.close(self.spotify_reader)
+            self.spotify_reader=None
+        self.music_frames=0
+        if self.decoder:
+            self.decoder.stdout.close()
+            if self.decoder.poll() is None:
+                self.decoder.kill()
+            self.decoder.wait()
+            self.decoder=None
+        self.music_queue=[]
+        self.music_history=[]
+        self.music_track={}
+        self.music_paused=False
         if self.music_worker is not None:
             if self.music_worker.poll() is None:
                 self.music_worker.terminate()
@@ -1353,15 +1835,15 @@ class Audio:
             self.music_temp.cleanup()
             self.music_temp = None
         self.spotify_port = None
-        self.process = self.kind = None
-        self.preview_event = ''
 
     def play(self, kind, source, volume):
         pcm = self.output_pcm()
         if not pcm:
             self.notice = 'no_speaker'
             return False
-        self.stop_child()
+        if kind=='chime':
+            self.interrupt_music()
+        self.stop_child(keep_music=kind=='chime')
         flags = []
         relay = kind == 'radio'
         if relay:
@@ -1374,9 +1856,8 @@ class Audio:
             self.process = subprocess.Popen(
                 ['/usr/bin/ffmpeg', '-nostdin', '-loglevel', 'error',
                  '-threads', '1', '-filter_threads', '1', *flags,
-                 '-i', 'pipe:0' if relay else str(source), '-vn', '-af', f'volume={volume / 100}',
-                 *output_format, '-f', 'alsa', pcm,
-                 *monitor_output(volume / 100)],
+                 '-i', 'pipe:0' if relay else str(source), '-vn',
+                 *audio_outputs(self.settings['equalizer'], volume / 100, pcm, output_format)],
                 stdin=subprocess.PIPE if relay else subprocess.DEVNULL, stdout=subprocess.PIPE)
         except OSError:
             self.notice = 'playback_error'
@@ -1391,6 +1872,11 @@ class Audio:
                              daemon=True).start()
         return True
 
+    def printer_event(self, event):
+        if event=='complete' and self.pods.db['finish']:
+            self.pods.control(self,dict(op='stop'))
+        return self.chime(event)
+
     def chime(self, event):
         name = self.settings[event]
         if name == 'off' or not self.settings['volume']:
@@ -1398,15 +1884,30 @@ class Audio:
         source = self.data / (name + '.wav') if name in MELODIES else self.sounds.entry(name)
         if source is None:
             return False
-        return self.play('chime', source, self.settings['volume'])
+        item=self.pods.current
+        pos=self.pods.position(self)
+        resume=self.kind=='podcast' or self.pods.resume
+        ok=self.play('chime', source, self.settings['volume'])
+        if item and self.kind!='podcast':
+            self.pods.current,self.pods.start,self.pods.resume=item,pos,resume
+        return ok
 
     def tick(self):
+        try:
+            self.pods.tick(self)
+        except (OSError,ValueError) as error:
+            logging.warning('Podcast playback: %s',type(error).__name__)
+            self.notice='playback_error'
         self.save_spotify_session()
         if self.music_worker and (self.music_worker.poll() not in (None, 0) or
                                   (self.kind == 'spotify' and self.music_worker.poll() is not None)):
             self.stop_child()
             self.notice = 'playback_error'
-        if self.process and self.process.poll() is not None:
+        if self.kind!='podcast' and self.process and self.process.poll() is not None:
+            if self.kind=='youtube' and self.decoder and self.decoder.poll() not in (0,None):
+                self.stop_child()
+                self.notice='playback_error'
+                return
             if self.kind=='youtube' and self.process.returncode==0 and self.music_queue:
                 try:
                     self.music_control(dict(provider='youtube',op='next'))
@@ -1419,7 +1920,12 @@ class Audio:
                 self.notice = 'playback_error'
                 if self.kind == 'radio':
                     self.retry_at = time.monotonic() + 10
-            self.stop_child()
+            interrupted = self.kind=='chime' and self.pods.current
+            resume = self.pods.resume
+            self.stop_child(keep_music=self.kind=='chime')
+            if interrupted:
+                self.pods.current,self.pods.resume=interrupted,resume
+        self.resume_music()
         if self.radio and not self.process and time.monotonic() >= self.retry_at:
             if self.selected:
                 ok = self.play('radio', self.selected['url'], self.settings['radio_volume'])
@@ -1434,10 +1940,11 @@ class Audio:
         source = resolve_endpoint(inputs, self.settings['audio_in'])
         sink = resolve_endpoint(outputs, self.settings['audio_out'])
         output_pcm = self.bluetooth.pcm() if self.bluetooth.address else sink['pcm'] if sink else None
-        return self.settings | dict(music_player=dict(track=self.music_track,position=self.monitor.frames//48000 if self.kind=='youtube' else 0,paused=self.music_paused,queue=list(self.music_queue),previous=bool(self.music_history)), spotify_install=self.spotify_install, spotify_installable=os.uname().machine in ('aarch64','arm64') if hasattr(os,'uname') else False, music_backends={'spotify': spotify_binary().is_file(), 'youtube': YOUTUBE_TOOL.is_file()}, audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
+        return self.settings | dict(podcast=self.pods.status(self),music_player=dict(track=self.music_track,position=(self.music_frames+self.monitor.frames)//48000 if self.kind=='youtube' else 0,paused=self.music_paused,queue=list(self.music_queue),previous=bool(self.music_history)), spotify_install=self.spotify_install, spotify_installable=os.uname().machine in ('aarch64','arm64') if hasattr(os,'uname') else False, music_backends={'spotify': spotify_binary().is_file(), 'youtube': YOUTUBE_TOOL.is_file()}, audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
                                     resolved_usb_output=sink, output_pcm=output_pcm, radio=self.radio, playing=self.kind or '',
                                     active_station=self.selected['id'] if self.selected else self.settings['station'],
                                     favorites=list(self.favorites),
+                                    active_art=radio_art(self.selected or {}),
                                     speaker=output_pcm is not None, notice=self.notice,
                                     bluetooth_output=self.bluetooth.address,
                                     bluetooth_name=self.bluetooth.name,
@@ -1447,6 +1954,29 @@ class Audio:
                                     preview_event=self.preview_event if self.process and self.process.poll() is None else '',
                                     stations=[{'id': key, 'name': station[0]}
                                               for key, station in STATIONS.items()])
+
+    def local_stations(self, command):
+        country = command.get('country')
+        if not isinstance(country, str) or not re.fullmatch('[A-Z]{2}|WORLD', country):
+            raise ValueError('Invalid country')
+        with self.lock:
+            cached = self.regional.get(country)
+            if cached and time.monotonic() - cached[0] < 1800:
+                return cached[1]
+        worldwide = country == 'WORLD'
+        rows, _ = catalog_page('world' if worldwide else 'country', country, 0, limit=48)
+        public = [{'id': row['id'], 'name': row['name'], **radio_art(row)} for row in rows]
+        if worldwide:
+            for item, row in zip(public, rows):
+                item['countrycode'] = row.get('countrycode', '')
+        with self.lock:
+            self.regional[country] = (time.monotonic(), public, {r['id']: r for r in rows})
+            while len(self.regional) > 6:
+                del self.regional[next(iter(self.regional))]
+        return public
+
+    def regional_station(self, key):
+        return next((data[key] for _, _, data in self.regional.values() if key in data), None)
 
     def catalog_command(self, command):
         mode, query, offset = (command.get(k) for k in ('mode', 'query', 'offset'))
@@ -1460,7 +1990,7 @@ class Audio:
         if mode == 'favorites':
             rows = [{'id': key, 'name': name, 'saved': True} for key, (name, _, _) in STATIONS.items()
                     if key in self.favorites]
-            rows.extend({'id': key, 'name': row['name'], 'saved': True}
+            rows.extend({'id': key, 'name': row['name'], 'saved': True, **radio_art(row)}
                         for key, row in self.favorites.items() if key not in STATIONS)
             self.catalog = {'status': 'ok', 'ticket': ticket, 'items': rows[offset:offset + PAGE_SIZE],
                             'more': offset + PAGE_SIZE < len(rows)}
@@ -1486,7 +2016,7 @@ class Audio:
                 while len(self.found) > 96:
                     del self.found[next(iter(self.found))]
                 result = {'status': 'ok', 'ticket': ticket, 'more': more,
-                          'items': [{'id': row['id'], 'name': row['name']} for row in rows]}
+                          'items': [{'id': row['id'], 'name': row['name'], **radio_art(row)} for row in rows]}
         with self.lock:
             if self.catalog['ticket'] == ticket:
                 self.catalog = result
@@ -1500,14 +2030,16 @@ class Audio:
         if not isinstance(command, dict):
             raise ValueError('Invalid command')
         action = command.get('action')
-        if action == 'spotify_install':
+        if action == 'podcast':
+            self.pods.control(self,command)
+        elif action == 'spotify_install':
             if not hasattr(os,'uname') or os.uname().machine not in ('aarch64','arm64'):
                 raise ValueError('ARM64 required')
             if not spotify_binary().is_file() and self.spotify_install != 'installing':
                 self.spotify_install = 'installing'
                 threading.Thread(target=self.install_spotify,daemon=True).start()
         elif action == 'spotify_logout':
-            if self.kind == 'spotify':
+            if self.kind == 'spotify' or (self.pending_music and self.pending_music[0]=='spotify'):
                 self.stop_child()
             (self.data / 'spotify-state.json').unlink(missing_ok=True)
         elif action == 'music_control':
@@ -1515,7 +2047,7 @@ class Audio:
         elif action == 'music':
             self.start_music(command.get('provider'), command.get('link',''))
         elif action == 'music_stop':
-            if self.kind in ('spotify','youtube'):
+            if self.pending_music or self.kind in ('spotify','youtube'):
                 self.stop_child()
         elif action == 'usb_import_start':
             self.usb_import.start()
@@ -1532,30 +2064,36 @@ class Audio:
                     raise ValueError('USB endpoint unavailable')
             changed = self.settings.get(key) != value
             self.save(key, value)
+            if changed and key in ('radio_volume','equalizer') and self.kind=='podcast':
+                self.pods.start_episode(self,self.pods.current,self.pods.position(self))
+            if changed and key in ('music_volume','equalizer') and self.kind in ('spotify','youtube'):
+                self.restart_output()
             if key == 'audio_out' and changed and not self.bluetooth.address:
-                self.stop_child()
-                self.retry_at = 0
+                self.restart_output()
         elif action == 'preview' and command.get('event') in EVENTS:
             event = command['event']
             if self.preview_event == event and self.process and self.process.poll() is None:
-                self.stop_child()
+                paused_item,resume=self.pods.current,self.pods.resume
+                self.stop_child(keep_music=True)
+                self.resume_music()
+                self.pods.current,self.pods.resume=paused_item,resume
             elif self.chime(event):
                 self.preview_event = event
         elif action == 'radio' and type(command.get('enabled')) is bool:
             enabled = command['enabled']
-            if enabled and self.kind in ('spotify','youtube'):
-                self.stop_child()
             if 'station' in command:
                 station = command['station']
                 if not isinstance(station, str):
                     raise ValueError('Invalid radio station')
                 builtin = station in STATIONS
-                row = self.found.get(station) or self.favorites.get(station)
+                row = self.found.get(station) or self.favorites.get(station) or self.regional_station(station)
                 if not builtin and not row and (not self.selected or self.selected['id'] != station):
                     raise ValueError('Unknown radio station')
             if enabled and self.output_pcm() is None:
                 self.notice = 'no_speaker'
                 return
+            if enabled and (self.pending_music or self.kind in ('spotify','youtube','podcast') or self.pods.current):
+                self.stop_child()
             if 'station' in command:
                 active = self.selected['id'] if self.selected else self.settings['station']
                 if enabled and station != active:
@@ -1578,7 +2116,7 @@ class Audio:
                 raise ValueError('Invalid favorite')
             favorites = dict(self.favorites)
             if command['enabled']:
-                row = self.found.get(key) or self.favorites.get(key)
+                row = self.found.get(key) or self.favorites.get(key) or self.regional_station(key)
                 if key in STATIONS:
                     row = {'id': key}
                 if not row or (len(favorites) >= 50 and key not in favorites):
@@ -1594,6 +2132,42 @@ class Audio:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def stream_pcm(self):
+        # One byte identifies the source, then 2048 stereo s16le frames.
+        # Zero is an idle heartbeat with no payload. Never queue old windows.
+        audio=self.server.audio
+        sources={'radio':1,'spotify':2,'youtube':3,'podcast':4,'chime':5}
+        self.close_connection=True
+        self.connection.settimeout(2)
+        self.connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+        self.connection.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,16384)
+        self.send_response(200)
+        self.send_header('Content-Type','application/octet-stream')
+        self.send_header('X-Audio-Stream','pcm-v1')
+        self.send_header('Cache-Control','no-store, no-transform')
+        self.send_header('X-Accel-Buffering','no')
+        self.end_headers()
+        last=None
+        try:
+            while True:
+                monitor=audio.monitor
+                with monitor.updated:
+                    if last is monitor.latest:
+                        monitor.updated.wait_for(lambda: last is not monitor.latest,timeout=.2)
+                    current=monitor.latest
+                source=sources.get(audio.kind,0)
+                if monitor is not audio.monitor:
+                    continue
+                stamp,block=current
+                if source and current is not last and time.monotonic()-stamp<.25:
+                    self.wfile.write(bytes([source])+block)
+                else:
+                    self.wfile.write(b'\0')
+                last=current
+        except OSError:
+            return
+
+
     def pointer_events(self):
         device = next((d for d in usb_input_devices(include_nodes=True)
                        if d['kind'] == 'pointer'), None)
@@ -1711,9 +2285,11 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return str(ip) == self.connection.getsockname()[0] and port == str(self.server.server_port)
 
-    def send(self, code, data, mime='application/json'):
+    def send(self, code, data, mime='application/json', source=None):
         self.send_response(code)
         self.send_header('Content-Type', mime)
+        if source:
+            self.send_header('X-Audio-Source',source)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -1744,8 +2320,13 @@ class Handler(BaseHTTPRequestHandler):
                 snapshot = self.server.audio.snapshot()
             self.reply(200, snapshot)
         elif self.path == '/monitor.pcm':
-            frame = self.server.audio.monitor.frame()
-            self.send(200 if frame else 204, frame, 'application/octet-stream')
+            if self.headers.get('X-Audio-Stream')=='pcm-v1':
+                return self.stream_pcm()
+            audio=self.server.audio
+            monitor=audio.monitor
+            source=audio.kind
+            frame=monitor.frame() if monitor is audio.monitor else b''
+            self.send(200 if frame else 204, frame, 'application/octet-stream',source)
         elif self.path == '/sounds':
             self.reply(200, self.server.audio.sounds.list())
         elif self.path == '/controller-events':
@@ -1789,13 +2370,29 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 4096:
+            if not 0 < size <= 65536:
                 raise ValueError('Invalid request size')
             command = json.loads(self.rfile.read(size))
             if not isinstance(command, dict):
                 raise ValueError('Invalid command')
             if self.path == '/bluetooth':
                 self.reply(200, self.bluetooth_command(command))
+                return
+            if command.get('action') == 'podcast_lookup':
+                self.reply(200,self.server.audio.pods.browse(command))
+                return
+            if command.get('action') == 'podcast_library':
+                with self.server.audio.lock:
+                    library=json.loads(json.dumps(self.server.audio.pods.db))
+                library.pop('upcoming',None)
+                self.reply(200,library)
+                return
+            if command.get('action') == 'regional':
+                stations = self.server.audio.local_stations(command)
+                try:
+                    self.reply(200, stations)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass
                 return
             if command.get('action') == 'music_query':
                 self.reply(200,self.server.audio.music_query(command))
@@ -1863,7 +2460,16 @@ class Handler(BaseHTTPRequestHandler):
 
 WEB = """<!doctype html><html lang="en" data-skin="native"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>U1 Audio</title><style>
+<title>U1 Audio</title>
+<link rel="preload" href="/skins/console.js" as="script">
+<link rel="preload" href="/skins/meter.js" as="script">
+<style id="startup">html{background:#10141a!important}body{visibility:hidden!important}</style>
+<script>
+function revealAudioPanel(){document.getElementById('startup')?.remove()}
+document.addEventListener('DOMContentLoaded',revealAudioPanel,{once:true});
+</script>
+<noscript><style>body{visibility:visible!important}</style></noscript>
+<style>
 :root{color-scheme:dark;--ink:#f3f6f8;--muted:#bdcbd3;--line:#617582;--accent:#ffba79;accent-color:var(--accent)}
 *{box-sizing:border-box}
 body{font:16px/1.5 system-ui,sans-serif;background:#10171c;color:var(--ink);margin:1.5rem auto;padding:0 1rem;max-width:42rem;overflow-wrap:anywhere}
@@ -1893,6 +2499,16 @@ button:disabled{background:#253039;color:#acbac4;border-color:#485863;cursor:def
 #bluetoothDevices,progress{width:100%}
 dialog p:last-of-type{margin-bottom:0}
 .result span{flex:1;min-width:9rem}
+#results.countryGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,76px),1fr));gap:6px;margin-top:12px}
+#results.countryGrid .result{display:block;border:0;padding:0;margin:0;min-width:0}
+#results.countryGrid button{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;height:100%;min-height:44px;margin:0;padding:5px 2px;line-height:1.25;font-size:14px;white-space:nowrap}
+#results.countryGrid img{width:24px;flex:none;height:auto;border-radius:2px;box-shadow:0 0 0 1px #8884}
+@media(max-width:390px){#results.countryGrid{grid-template-columns:repeat(auto-fit,minmax(66px,1fr));gap:5px}#results.countryGrid button{font-size:13px;gap:4px}#results.countryGrid img{width:21px}}
+
+.radioLogo{display:none}
+.result span:has(bdi){display:flex;align-items:center;gap:10px;min-width:0}
+.result bdi{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.3;overflow:hidden;overflow-wrap:anywhere;min-width:0}
+.result .radioLogo.ready{flex:none;display:inline-block;width:42px;height:42px;vertical-align:middle;object-fit:contain;background:#fff;border-radius:6px;margin-inline-end:0}
 @media(max-width:540px){
  body{margin:.75rem auto;padding:0 .65rem}
  section,dialog{padding:.9rem}
@@ -1947,7 +2563,8 @@ h2[data-icon]::before{color:var(--accent)}
 @media(max-width:540px){.output button{width:100%}.eventRow button{padding-inline:.55rem}}
 [data-icon="speaker"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8 M19 5q7 7 0 14'/%3E%3C/svg%3E")}
 [data-icon="bluetooth"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M6 6l12 11-6 5V2l6 5L6 18'/%3E%3C/svg%3E")}
-[data-icon="usb"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 21V4m-3 3 3-4 3 4M12 16l-6-5V8m6 5 6-4V6M5 8h2m10-2h2M11 20h2'/%3E%3C/svg%3E")}
+[data-icon="usb"]{--icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2020%2020%22%3E%3Cpath%20d%3D%22M10%201%206.8%205.5h6.4Z%22/%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.8%22%20d%3D%22M10%204v13M4%207v2c0%203%206%202%206%206M16%205v2c0%203-6%202-6%206%22/%3E%3Ccircle%20cx%3D%224%22%20cy%3D%227%22%20r%3D%222%22/%3E%3Crect%20x%3D%2214%22%20y%3D%223%22%20width%3D%224%22%20height%3D%224%22%20rx%3D%22.45%22/%3E%3Ccircle%20cx%3D%2210%22%20cy%3D%2217%22%20r%3D%222.45%22/%3E%3C/svg%3E")}
+[data-icon="usb"]::before{width:20px;height:20px;vertical-align:middle;flex-shrink:0;transform:translateY(-1px)}
 [data-icon="plus"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 5v14M5 12h14'/%3E%3C/svg%3E")}
 [data-icon="heart"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 21 3 12C-2 5 7 0 12 7c5-7 14-2 9 5Z'/%3E%3C/svg%3E")}
 [data-icon="search"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6'/%3E%3C/svg%3E")}
@@ -2083,6 +2700,16 @@ header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
  .deck.deck{border-top-width:1px}
  .deckHead h2{display:flex;align-items:center;gap:.62rem;letter-spacing:-.035em}
  .deckHead h2::before{content:"";flex:none;width:.65rem;height:.65rem;border-radius:50%;background:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 13%,transparent)}
+ .deckHeading .deckConnection:empty,.deckError:empty{display:none}
+ #spotifyDeck .deckHeading{container-type:inline-size}
+ #spotifyDeck .deckError{flex:1 1 0;min-width:0;color:var(--ink);font-size:.875rem;line-height:1.35;text-align:end;overflow-wrap:anywhere}
+ #spotifyDeck .deckError:not(:empty)::before{content:'!';display:inline-block;text-align:center;border:1px solid currentColor;border-radius:50%;width:1.2em;line-height:1.2;margin-inline-end:.4em;font-weight:700}
+ #spotifyDeck .deckHead:has(.deckError:not(:empty)) h2{flex:0 0 auto}
+ #spotifyDeck .deckHead button{flex:none;max-width:49%;white-space:normal}
+ @container(max-width:500px){
+   #spotifyDeck .deckHead:has(.deckError:not(:empty)) h2{flex-basis:100%}
+   #spotifyDeck .deckError{text-align:start}
+ }
  .deckHeading .deckConnection{font-size:.875rem;line-height:1.55;color:var(--muted)}
  .deckHeading .deckConnection a{color:inherit;text-underline-offset:.2em}
  .deckPlayback{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;column-gap:.7rem;padding-block:1rem}
@@ -2092,6 +2719,16 @@ header .panelOptions select{width:auto;min-width:0;max-width:100%;margin:0}
  .deckArt::before{content:"";position:absolute;inset:8%;border-radius:50%;background:radial-gradient(circle,#191b1d 0 3%,var(--disc-label) 4% 24%,transparent 25%),conic-gradient(from 25deg,transparent 0deg,#ffffff22 55deg,transparent 95deg 185deg,#ffffff17 230deg,transparent 275deg),repeating-radial-gradient(circle,#15191a 0 2px,#313739 2.5px 3.5px);box-shadow:1px 3px 5px #0007}
  .deckArt img{position:absolute;inset:0;z-index:1}
  .deckMedia strong{display:block;font-size:clamp(1.05rem,2vw,1.35rem);line-height:1.22;letter-spacing:-.028em}
+ .deckMedia .trackInfo{min-width:0;flex:1}
+ .deckMedia .trackInfo[role=button]{cursor:pointer}
+ .deckMedia .trackInfo:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+ .deckMedia .trackInfo:not(.expanded) :is(strong,.deckArtist),.deckResults .deckRow button:first-child span{
+   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+   line-height:1.28;overflow-wrap:anywhere;white-space:normal;min-width:0;
+ }
+ .deckResults .deckRow button:first-child{grid-template-columns:minmax(0,1fr)}
+ .deckMedia .trackInfo.expanded{overflow-wrap:anywhere}
+ .deckMedia .deckArtist:empty{display:none!important}
  .deckMedia .deckArtist:not(:empty){margin-top:.28rem}
  .deckTimeline{display:flex;align-items:center;min-height:2rem}
  .deckTimeline progress{appearance:none;height:.35rem;border:0;border-radius:1rem;overflow:hidden;background:var(--line)}
@@ -2351,7 +2988,7 @@ dialog::backdrop{background:#0b100fd9}
 <p><button id="usbCancel" type="button" data-i18n="Anuluj">Anuluj</button><button id="usbOk" type="button" hidden>OK</button></p>
 </dialog></section>
 </main>
-<script src="/skins/meter.js"></script><script>
+<script src="/skins/console.js"></script><script src="/skins/meter.js"></script><script>
 const el=id=>document.getElementById(id);
 el('routeToggle').onclick=()=>{
   const fields=el('routeFields');
@@ -2462,6 +3099,9 @@ function navigateScene(i){
 el('sceneBack').onclick=()=>navigateScene(-1);
 if('IntersectionObserver' in window)new IntersectionObserver(([entry])=>{skinVisible=entry.isIntersecting}).observe(host);
 window.skinPanel={
+  get stationLogo(){
+    return state?.playing==='radio'?el('playingTitle')?.querySelector('img.radioLogo.ready'):null;
+  },
   get skin(){return document.documentElement.dataset.skin},
   visible:()=>skinVisible&&!document.hidden,
   reduced:()=>matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -2508,7 +3148,9 @@ function initSkins(){
   let saved;
   try{saved=localStorage.getItem('u1-audio-skin');}catch{}
   const linked=new URLSearchParams(location.hash.slice(1)).get('skin');
-  applySkin(skins.has(linked)?linked:saved);
+  const current=linked && (skins.has(linked)||['pulse','glass','resonance','mix','analog'].includes(linked))?linked:saved;
+  applySkin(current);
+  window.consoleUI=buildConsole(current, @CHIME_NOTES@);
   el('skinOption').hidden=skins.size<2;
   select.onchange=()=>{
     applySkin(select.value);
@@ -4742,7 +5384,7 @@ const messageKeys={};
 function message(id,key){messageKeys[id]=key;el(id).textContent=t(key);}
 function applyLanguage(){
   renderUpload();
-  for(const row of rows)if(row.country)row.button.textContent=countryName(row.country);
+  if(catalogue?.mode==='countries'&&rows.length)results(rows.map(r=>r.country),'countries');
   document.documentElement.lang=language;
   document.documentElement.dir=language==='he-IL'?'rtl':'ltr';
   el('language').value=language;
@@ -4758,6 +5400,7 @@ function applyLanguage(){
     for(const option of select.options)if(options[option.value])option.textContent=t(options[option.value]);
     previews[key].textContent=t(state?.preview_event===key?'Stop':'Odsłuch');
   }
+  window.consoleUI?.translate();
   if(state){render(state);}
   else{el('radio').textContent=t('Odtwórz');el('savePreset').textContent=t('Dodaj do ulubionych');}
   for(const [id,key] of Object.entries(messageKeys))message(id,key);
@@ -4884,7 +5527,7 @@ function render(next,changed){
   state=next;
   renderUsb(next.usb_import);
   for(const key of [...Object.keys(events),'volume','radio_volume'])
-    if(document.activeElement!==el(key)||changed===key)el(key).value=next[key];
+    if((key!=='volume'||!el(key).dataset.setting)&&(document.activeElement!==el(key)||changed===key))el(key).value=next[key];
   for(const key of ["volume","radio_volume"])el(key).oninput();
   for(const [key,button] of Object.entries(previews))
     {
@@ -4936,6 +5579,7 @@ function updatePreset(){
   el('savePreset').setAttribute('aria-pressed',saved);
   el('savePreset').textContent=saved?t('Usuń z ulubionych'):t('Dodaj do ulubionych');
   refreshLayerLabels();
+  window.consoleUI?.sync();
 }
 function send(body){
   return queue(async()=>render(await request('/command',body),body.key));
@@ -4965,26 +5609,87 @@ function countryName(item){
   if(!/^[A-Za-z]{2}$/.test(item.id)||!Intl.DisplayNames)return item.name;
   return new Intl.DisplayNames([language],{type:'region',fallback:'none'}).of(item.id.toUpperCase())||item.name;
 }
+const presetArt={
+  '357':'https://radio357.pl/wp-content/themes/customTpl/img/apple-touch-icon.png',
+  rns:'https://nowyswiat.online/assets/favicons/apple-icon-180x180.png',
+  fip:'https://www.radiofrance.fr/external/favicons/fip/favicon.png',
+  swiss:'https://www.radioswissjazz.ch/favicon.ico',
+  kexp:'https://www.kexp.org/static/assets/img/KEXP_ios_safari_152px.png'
+};
+function radioLogo(parent,item){
+  const paths=new Set();
+  for(const src of [presetArt[item.id],item.favicon,item.homepage]){
+    if(!src)continue;
+    try{
+      const url=new URL(src);
+      if(url.protocol!=='https:'||url.port||url.username||url.password||
+         !url.hostname.includes('.')||/^[0-9.]+$|[.]local$|[.]localhost$/.test(url.hostname))continue;
+      if(src!==item.homepage)paths.add(url.href);
+      if(src===item.homepage)paths.add(url.origin+'/apple-touch-icon.png');
+      paths.add(url.origin+'/favicon.ico');
+    }catch{}
+  }
+  if(!paths.size)return;
+  const img=new Image();
+  img.className='radioLogo';img.alt='';img.loading='eager';img.decoding='async';img.referrerPolicy='no-referrer';
+  const candidates=paths.values();
+  function next(){
+    const src=candidates.next().value;
+    if(src)img.src=src;else img.remove();
+  }
+  img.onerror=next;
+  img.onload=()=>{if(img.naturalWidth<12||img.naturalHeight<12)next();else img.classList.add('ready')};
+  parent.prepend(img);
+  next();
+}
+let ipCountry='';
 function results(items,mode){
+  el('results').classList.toggle('countryGrid',mode==='countries');
+  if(mode==='countries'&&items.length){
+    const preferred=new Intl.Locale(language).maximize().region;
+    const rank=id=>id===ipCountry?0:id===preferred?1:2;
+    const collator=new Intl.Collator(language);
+    items=[...new Map(items.map(item=>[item.id,item])).values()]
+      .map(item=>({...item,label:countryName(item)}))
+      .sort((a,b)=>rank(a.id)-rank(b.id)||collator.compare(a.label,b.label));
+  }
   rows=items.map(item=>{
     const line=document.createElement('div'), name=document.createElement('span');
     line.className='result';name.textContent=item.name;
     if(mode==='countries'){
       const select=document.createElement('button');
-      select.textContent=countryName(item);select.onclick=()=>load('country',item.id);
+      const flag=new Image();
+      flag.loading='lazy';
+      flag.decoding='async';
+      flag.alt='';
+      flag.referrerPolicy='no-referrer';
+      flag.onerror=()=>flag.remove();
+      flag.src='https://flagcdn.com/w40/'+item.id.toLowerCase()+'.png';
+      select.dataset.country=item.id;
+      const code=item.id==='US'?'USA':item.id;
+      select.title=item.label;
+      select.ariaLabel=code+' · '+item.label;
+      select.append(flag,document.createTextNode(code));
+      select.onclick=()=>load('country',item.id);
       line.append(select);
       return {line,country:item,button:select};
     }
     const play=document.createElement('button'), save=document.createElement('button');
+    const caption=document.createElement('bdi');
+    caption.title=caption.textContent=item.name;
+    name.replaceChildren(caption);
+    radioLogo(name,item);
     play.onclick=()=>playback(item.id);save.onclick=()=>favorite(item.id);
     line.append(name,play,save);
-    return {line,id:item.id,play,save};
+    return {line,id:item.id,play,save,item};
   });
   el('results').replaceChildren(...rows.map(row=>row.line));
+  window.consoleUI?.refreshDial?.();
   updateRows();
 }
 async function load(mode,query='',offset=0){
   const current=++generation;
+  window.consoleUI?.showCatalog?.(mode);
   catalogue={mode,query,offset};
   el('previous').hidden=el('next').hidden=true;
   message('catalogStatus','Pobieranie katalogu…');
@@ -5006,6 +5711,11 @@ async function load(mode,query='',offset=0){
     }
     if(current!==generation)return;
     if(result.status!=='ok')throw Error();
+    if(mode==='countries'&&window.consoleUI?.regionByIP){
+      ipCountry=await window.consoleUI.regionByIP();
+      if(current!==generation)return;
+    }
+    if(mode==='favorites'&&offset>0&&!result.items.length)return load(mode,query,offset-16);
     results(result.items,mode);
     message('catalogStatus',result.items.length?'':'Brak stacji na tej stronie.');
     el('previous').hidden=offset===0;
@@ -5031,6 +5741,7 @@ for(const key of ['volume','radio_volume']){
     const percent=slider.value+'%';
     slider.nextElementSibling.value=percent;
     slider.style.setProperty('--amount',percent);
+    if(key==='volume')slider.style.setProperty('--dial-angle',(Number(slider.value)*2.7-135)+'deg');
   };
   slider.onchange=()=>set(key,Number(slider.value));
   slider.oninput();
@@ -5189,26 +5900,49 @@ function buildMusicDeck(provider){
   const make=(tag,cls,parent)=>{const n=document.createElement(tag);n.className=cls;parent.append(n);return n};
   const heading=make('div','deckHeading',root), playback=make('div','deckPlayback',root), browse=make('div','deckBrowse',root);
   const head=make('div','deckHead',heading), title=make('h2','',head);title.textContent=name;
+  const error=spotify?make('p','deckError',head):null;
+  if(error)error.setAttribute('role','alert');
+  let actionError='';
+  function report(text){
+    if(spotify){actionError=text;error.textContent=text}
+    else status.textContent=text;
+  }
+  function deckSend(body){
+    if(!spotify)return send(body);
+    report('');
+    return queue(async()=>{
+      try{render(await request('/command',body),body.key)}
+      catch{report(t('Usługa audio nie odpowiada lub odrzuciła polecenie.'));update()}
+    });
+  }
   const button=(parent,text,label,fn)=>{
     const b=make('button','',parent);b.type='button';b.textContent=text;b.title=label;b.setAttribute('aria-label',label);
-    b.onclick=()=>Promise.resolve().then(fn).catch(()=>status.textContent=word('Nie udało się wykonać polecenia.','Command failed.'));return b;
+    b.onclick=()=>Promise.resolve().then(fn).catch(()=>report(word('Nie udało się wykonać polecenia.','Command failed.')));return b;
   };
   const connect=spotify?button(head,'Connect','Spotify Connect',async()=>{
     connect.disabled=true;
     connection.textContent=word('Uruchamianie odbiornika…','Starting receiver…');
-    await send(available?{action:'music',provider}:{action:'spotify_install'});
+    await deckSend(available?{action:'music',provider}:{action:'spotify_install'});
     update();
   }):null;
-  const logout=spotify?button(head,'','Sign out',()=>send({action:'spotify_logout'})):null;
+  const logout=spotify?button(head,'','Sign out',()=>deckSend({action:'spotify_logout'})):null;
   const connection=spotify?make('p','deckConnection',heading):null;
   if(connection)connection.setAttribute('role','status');
-  const media=make('div','deckMedia',playback),art=make('div','deckArt',media),info=make('div','',media);
+  const media=make('div','deckMedia',playback),art=make('div','deckArt',media),info=make('div','trackInfo',media);
+  function expandTrack(){
+    const open=info.classList.toggle('expanded');
+    info.setAttribute('aria-expanded',String(open));
+  }
+  info.onclick=()=>{if(info.hasAttribute('role'))expandTrack()};
+  info.onkeydown=e=>{
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();info.click()}
+  };
   art.setAttribute('aria-hidden','true');const track=make('strong','',info),artist=make('p','deckArtist',info);
   const timeline=make('div','deckTimeline',playback);
   const bar=make(spotify?'input':'progress','',timeline);if(spotify){bar.type='range';bar.min=0;bar.step=1;}
   bar.setAttribute('aria-label',name+' · '+word('Postęp odtwarzania','Playback progress'));
   const stamp=make('span','deckTime',playback), tools=make('div','deckTools',playback);
-  const ctrl=(op,extra={})=>send({action:'music_control',provider,op,...extra});
+  const ctrl=(op,extra={})=>deckSend({action:'music_control',provider,op,...extra});
   const prev=button(tools,'','Previous',()=>ctrl('prev')),pause=button(tools,'','Play',()=>ctrl('playpause')),
         next=button(tools,'','Next',()=>ctrl('next')),stop=button(tools,'','Stop',()=>ctrl('stop'));
   prev.dataset.op='prev';pause.dataset.op='play';next.dataset.op='next';stop.dataset.op='stop';
@@ -5231,6 +5965,7 @@ function buildMusicDeck(provider){
     for(const [index,song] of rows.entries()){
       const row=make('div','deckRow',results), label=[song.title,song.artist].filter(Boolean).join(' · ');
       const play=button(row,'',label,()=>view==='queue'?ctrl('play_queued',{index,link:song.link}):ctrl('play',{item:song}));play.disabled=!canPlay;
+      play.title=label;
       make('span','',play).textContent=song.title||song.artist||song.link;
       if(song.title&&song.artist)make('span','deckRowArtist',play).textContent=song.artist;
       if(view==='queue'){
@@ -5243,13 +5978,14 @@ function buildMusicDeck(provider){
     }
   }
   async function load(mode){
+    if(spotify)report('');
     const id=++version;view=mode;show([]);
     if(mode==='saved'){status.textContent='';show(saved);return;}
     status.textContent='…';
     try{
       const data=await request('/command',{action:'music_query',provider,mode,query:input.value.trim()});
       if(id!==version)return;show(data);status.textContent=data.length?'':word('Brak wyników.','No results.');
-    }catch{if(id===version)status.textContent=spotify?word('Sprawdź połączenie z kontem Spotify i dostęp do katalogu.','Check your Spotify session and catalog access.'):word('Wyszukiwanie chwilowo niedostępne.','Search is temporarily unavailable.');}
+    }catch{if(id===version){status.textContent='';report(spotify?word('Sprawdź połączenie z kontem Spotify i dostęp do katalogu.','Check your Spotify session and catalog access.'):word('Wyszukiwanie chwilowo niedostępne.','Search is temporarily unavailable.'));}}
   }
   search.onsubmit=e=>{e.preventDefault();if(input.value.trim())load('search');};
   const favorites=button(library,'★','Favorites',()=>load('saved'));
@@ -5270,7 +6006,7 @@ function buildMusicDeck(provider){
     }
     if(spotify&&active&&!document.hidden&&!waiting&&Date.now()-lastStatus>1800){
       waiting=true;lastStatus=Date.now();request('/command',{action:'music_query',provider,mode:'status'}).then(data=>{
-        sp=data||{};waiting=false;update();
+        sp=data||{};waiting=false;update();window.consoleUI?.sync();
       }).catch(()=>{waiting=false;sp={};});
     }
     if(!active)sp={};
@@ -5286,12 +6022,12 @@ function buildMusicDeck(provider){
       connect.textContent=live?word('Połączono','Connected'):active?word('Logowanie…','Signing in…'):word('Zaloguj się','Sign in');
       if(!available&&state.spotify_installable)connect.textContent=state.spotify_install==='installing'?word('Instalowanie…','Installing…'):word('Zainstaluj Spotify','Install Spotify');
       const code=sp.login_code||'';
+      const problem=actionError||(!active&&!available?(state.spotify_install==='error'?word('Pobieranie odtwarzacza nie powiodło się. Spróbuj ponownie.','Player download failed. Try again.'):word('Na U1 brakuje odtwarzacza Spotify.','Spotify player is missing on the U1.')):'');
+      if(error.textContent!==problem)error.textContent=problem;
       const text=live?word('Konto Spotify połączone.','Spotify account connected.'):
         active&&code?word('Otwórz spotify.com/pair i wpisz kod: ','Sign in at spotify.com/pair and enter code: ')+code:
         active?word('Pobieranie kodu Spotify…','Getting Spotify login code…'):
-        state.spotify_install==='error'&&!available?word('Pobieranie odtwarzacza nie powiodło się. Spróbuj ponownie.','Player download failed. Try again.'):
-        !available?word('Na U1 brakuje odtwarzacza Spotify.','Spotify player is missing on the U1.'):
-        word('Zaloguj się kontem Spotify Premium.','Sign in with a Spotify Premium account.');
+        '';
       if(connection.textContent!==text||connection.dataset.url!==(sp.login_url||'')){
         connection.dataset.url=sp.login_url||'';
         connection.replaceChildren();
@@ -5310,6 +6046,7 @@ function buildMusicDeck(provider){
     if(spotify){playlists.textContent=word('Moje playlisty','My playlists');albums.textContent=word('Moje albumy','My albums');}
     track.textContent=song?.name||song?.title||(active&&spotify&&!live?word('Logowanie do Spotify','Spotify sign-in'):word('Wybierz utwór','Choose a song'));
     artist.textContent=song?.artist_names?.join(', ')||song?.artist||(!available?t('Brak odtwarzacza na U1.'):!state.speaker?t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.'):'');
+    info.dataset.song=[song?.name||song?.title,song?.artist_names?.join(', ')||song?.artist].filter(Boolean).join(' \u00b7 ');
     const cover=song?.album_cover_url||song?.cover||'';
     if(cover!==oldArt){
       oldArt=cover;art.replaceChildren();
@@ -5321,6 +6058,18 @@ function buildMusicDeck(provider){
     if(!spotify&&!duration&&active&&!yt.paused)bar.removeAttribute('value');
     else if(document.activeElement!==bar)bar.value=duration?Math.min(pos,duration):0;
     if(!spotify&&active&&!pos&&!yt.paused)artist.textContent=[song?.artist,word('Wczytywanie…','Loading…')].filter(Boolean).join(' · ');
+    const metadata=[track.textContent,artist.textContent].filter(Boolean).join(' · ');
+    if(info.title!==metadata){
+      info.title=metadata;
+      info.classList.remove('expanded');
+      if(song){
+        info.tabIndex=0;
+        info.setAttribute('role','button');
+        info.setAttribute('aria-expanded','false');
+      }else{
+        for(const attr of ['role','tabindex','aria-expanded'])info.removeAttribute(attr);
+      }
+    }
     stamp.textContent=clock(pos)+(duration?' / '+clock(duration):'')+(active&&!spotify&&yt.queue?.length?' · '+word('W kolejce','Queued')+' '+yt.queue.length:'');
     const playing=!!song&&active&&!(spotify?sp.paused:yt.paused);
     pause.dataset.op=playing?'pause':'play';pause.disabled=!song||!active;
@@ -5339,6 +6088,7 @@ for(const provider of ['spotify','youtube'])musicDecks.push(buildMusicDeck(provi
 el('language').replaceChildren(...supported.map(code=>new Option(languageNames[code],code)));
 applyLanguage();
 initSkins();
+revealAudioPanel();
 let playerVisible=true;
 if('IntersectionObserver' in window)new IntersectionObserver(([entry])=>{playerVisible=entry.isIntersecting}).observe(el('playerToggle').parentElement);
 const drawNativeSpectrum=(()=>{
@@ -5367,6 +6117,16 @@ const drawNativeSpectrum=(()=>{
     if(reduced.matches&&painted&&!resized&&now-lastDraw<250)return;
     lastDraw=now;painted=true;
     ctx.clearRect(0,0,width,height);
+    if(document.documentElement.dataset.design==='native'){
+      const count=Math.max(16,Math.min(96,Math.floor(width/6)));
+      ctx.fillStyle='#ffb342';
+      for(let i=0;i<count;i++){
+        const level=AudioMeter.bandPeak(frame.bands,i,count);
+        for(let y=height-4;y>=height-level*(height-4);y-=5)
+          ctx.fillRect(i*width/count,y,width/count-2,3);
+      }
+      return;
+    }
     const bands=frame.bands,dx=width/(bands.length-1),base=height-1;
     const y=value=>base-value*(height-6);
     ctx.beginPath();ctx.moveTo(0,y(bands[0]));
@@ -5382,7 +6142,8 @@ const drawNativeSpectrum=(()=>{
     ctx.fillStyle='#ddf9d8';ctx.fill();
   };
 })();
-AudioMeter.start(()=>!document.hidden&&(skinPanel.skin==='native'?playerVisible:skinVisible),frame=>{
+AudioMeter.start(()=>!document.hidden&&(window.consoleUI?.visible() || (skinPanel.skin==='native'?playerVisible:skinVisible)),frame=>{
+  window.consoleUI?.paint(frame);
   if(layerWorld && layerActive<0)layerPlanes.forEach(plane=>plane.bands.forEach((bar,i)=>
     bar.style.setProperty('--v',Math.max(.04,AudioMeter.bandPeak(frame.bands,i,plane.bands.length)))));
   if(skinPanel.skin==='native'&&!document.hidden){
@@ -5408,7 +6169,7 @@ async function pollPanel(){
   }finally{setTimeout(pollPanel,2000);}
 }
 pollPanel();
-</script></html>"""
+</script></html>""".replace("@CHIME_NOTES@", json.dumps(MELODIES))
 
 
 def run():
@@ -5472,11 +6233,11 @@ def run():
                     sync_fluidd_shortcut(args.fluidd_root)
                 except OSError:
                     logging.exception('Could not refresh Fluidd shortcut')
-            current = moonraker_state(previous)
+            current = moonraker_state(previous,audio.pods)
             with audio.lock:
                 if current:
                     if event := print_event(previous, current):
-                        audio.chime(event)
+                        audio.printer_event(event)
                     previous = current
                 else:
                     previous = None

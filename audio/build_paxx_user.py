@@ -1,4 +1,4 @@
-"""Build the standalone Windows installer for an existing Paxx installation."""
+"""Build the U1 Audio desktop installer for standalone or Paxx installations."""
 import argparse
 import base64
 import gzip
@@ -211,19 +211,26 @@ if __name__ == '__main__':
     gui = parser.add_mutually_exclusive_group()
     gui.add_argument('--exe', action='store_true', help='Also build a Windows GUI with PyInstaller')
     gui.add_argument('--linux', action='store_true', help='Also build a Linux x86-64 GUI with PyInstaller')
+    gui.add_argument('--macos', action='store_true', help='Build a macOS application bundle')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).resolve().parent
     prefix = 'U1-Audio-SSH' if args.standalone else 'Paxx12-U1-Audio'
     package = args.out / f'{prefix}-{VERSION}-Windows-Setup.zip'
     build(source, package, args.standalone)
-    if args.exe or args.linux:
+    if args.exe or args.linux or args.macos:
         import platform
         if args.linux and (sys.platform != 'linux' or platform.machine() != 'x86_64'):
             parser.error('--linux requires a Linux x86-64 build host')
         icon = source / ('paxx-speaker.png' if args.linux else 'paxx-speaker.ico')
         name = f'{prefix}-{VERSION}-Setup'
         platform_flags = ['--windowed', '--icon', str(icon)]
+        if args.macos:
+            if sys.platform != 'darwin':
+                parser.error('--macos requires a macOS build host')
+            icon = source / 'paxx-speaker.png'
+            platform_flags = ['--windowed', '--icon', str(source / 'u1-audio.icns'),
+                              '--osx-bundle-identifier', 'de.alphastudio.u1audio.setup']
         if args.linux:
             name += '-Linux-x86_64'
             platform_flags = []
@@ -231,7 +238,7 @@ if __name__ == '__main__':
             work = Path(directory)
             with ZipFile(package) as archive:
                 (work / 'setup.sh').write_bytes(archive.read('setup.sh'))
-            subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', *platform_flags,
+            subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onedir' if args.macos else '--onefile', *platform_flags,
                             '--name', name, '--distpath', str(args.out.resolve()),
                             '--workpath', str(work / 'build'), '--specpath', str(work),
                             '--add-data', f'{icon}:.',

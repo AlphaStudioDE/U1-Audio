@@ -340,7 +340,7 @@ function start() {
       screens.forEach((f) => f());
       screenDirty = false;
     }
-    const measurement = AudioMeter.frame;
+    const measurement = AudioMeter.visual;
     const close = active >= 0;
     desired.set(
       slide * (studio ? 4.12 : 4.65),

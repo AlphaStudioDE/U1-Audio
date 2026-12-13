@@ -7,7 +7,7 @@ from pathlib import Path
 import tarfile
 
 
-VERSION = '0.3.2'
+VERSION = '1.0.0'
 NAME = f'u1-audio-{VERSION}.tar.gz'
 DEFINITION = 'usr/local/share/extended-pkg/u1-audio'
 ACTION = 'usr/local/bin/u1-audio-package'

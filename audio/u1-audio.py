@@ -2461,6 +2461,7 @@ class Handler(BaseHTTPRequestHandler):
 WEB = """<!doctype html><html lang="en" data-skin="native"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 Audio</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJVMSBBdWRpbyI+DQogIDxyZWN0IHg9IjEiIHk9IjEiIHdpZHRoPSIxMjYiIGhlaWdodD0iMTI2IiByeD0iMzAiIGZpbGw9IiMxMjEyMTciIHN0cm9rZT0iIzMxMzEzNyIgc3Ryb2tlLXdpZHRoPSIyIi8+DQogIDxnIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCI+DQogICAgPHBhdGggZD0iTTI1IDM3VjY5YTI2IDI2IDAgMCAwIDUyIDBWMzciIHN0cm9rZT0iI2ZmZjllZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPg0KICAgIDxwYXRoIGQ9Ik00MyA0OXYxNG0xNi0zMHY0MyIgc3Ryb2tlPSIjZmY1NjM4IiBzdHJva2Utd2lkdGg9IjkiLz4NCiAgICA8cGF0aCBkPSJtOTMgNDYgMTItOXY1NyIgc3Ryb2tlPSIjZmY1NjM4IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2Utd2lkdGg9IjEyIi8+DQogIDwvZz4NCjwvc3ZnPg==">
 <link rel="preload" href="/skins/console.js" as="script">
 <link rel="preload" href="/skins/meter.js" as="script">
 <style id="startup">html{background:#10141a!important}body{visibility:hidden!important}</style>

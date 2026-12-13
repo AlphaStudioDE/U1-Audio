@@ -48,10 +48,10 @@ function buildConsole(current, notes) {
   equalizer.innerHTML='<h2>Equalizer</h2><h3 id="eqPresetTitle"></h3><div class="eqModes eqPresets" role="group" aria-labelledby="eqPresetTitle"></div><div class="eqBands"></div><h3 id="eqEffectTitle"></h3><div class="eqModes eqEffects" role="group" aria-labelledby="eqEffectTitle"></div><div class="eqActions"><small role="status"></small><button type="button"></button><button type="button"></button></div>';
   const profiles=['normal','analog','vinyl','concert','tape','voice','night','compact'];
   const eqText={
-    pl:['Normalny','Radio analogowe','Winyl','Koncert','Kaseta','Głos','Nocny','Mały głośnik','Wyzeruj','Zastosuj','Radio połączy się ponownie. W Spotify i YouTube Music zmiany usłyszysz po ponownym uruchomieniu odtwarzania.','Zapisano','Nie udało się zapisać ustawień'],
-    en:['Normal','Analog radio','Vinyl','Concert','Cassette','Voice','Night','Small speaker','Reset','Apply','Radio reconnects. Restart Spotify or YouTube Music playback to hear changes.','Saved','Could not save settings'],
-    de:['Normal','Analogradio','Vinyl','Konzert','Kassette','Sprache','Nacht','Kleiner Lautsprecher','Zurücksetzen','Anwenden','Radio verbindet sich erneut. Spotify oder YouTube Music zur Wiedergabe neu starten.','Gespeichert','Speichern fehlgeschlagen'],
-    it:['Normale','Radio analogica','Vinile','Concerto','Cassetta','Voce','Notte','Piccolo diffusore','Ripristina','Applica','La radio si riconnette. Riavvia la riproduzione su Spotify o YouTube Music.','Salvato','Salvataggio non riuscito']
+    pl:['Normalny','Radio analogowe','Winyl','Koncert','Kaseta','Głos','Nocny','Mały głośnik','Wyzeruj','Zastosuj','Po zastosowaniu ustawień odtwarzanie może na chwilę się zatrzymać.','Zapisano','Nie udało się zapisać ustawień'],
+    en:['Normal','Analog radio','Vinyl','Concert','Cassette','Voice','Night','Small speaker','Reset','Apply','Playback may pause briefly when you apply changes.','Saved','Could not save settings'],
+    de:['Normal','Analogradio','Vinyl','Konzert','Kassette','Sprache','Nacht','Kleiner Lautsprecher','Zurücksetzen','Anwenden','Beim Anwenden kann die Wiedergabe kurz pausieren.','Gespeichert','Speichern fehlgeschlagen'],
+    it:['Normale','Radio analogica','Vinile','Concerto','Cassetta','Voce','Notte','Piccolo diffusore','Ripristina','Applica','La riproduzione potrebbe interrompersi brevemente durante le modifiche.','Salvato','Salvataggio non riuscito']
   };
   const eqWords=()=>eqText[language.split('-')[0]]||eqText.en;
   const [eqReset,eqApply]=equalizer.querySelectorAll('.eqActions button');

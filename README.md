@@ -1,137 +1,104 @@
-# U1 Audio
+<p align="center"><img src="audio/logo.svg" width="92" alt="U1 Audio"></p>
+<h1 align="center">U1 Audio</h1>
+<p align="center">Print alerts, music and podcasts on your Snapmaker U1.</p>
+<p align="center"><a href="https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v1.0.0"><b>Download 1.0.0</b></a> · <a href="#installation">Installation</a> · <a href="#gallery">Gallery</a> · <a href="audio/README.md">Integration guide</a> · <a href="LICENSE">MIT</a></p>
 
-Give your Snapmaker U1 a voice. Assign a sound to print start, finish, pause and errors, then tune into internet radio while you work. Control playback from your phone or computer and listen through the speaker connected to the printer.
+![Pulse on a Snapmaker U1 playing Radio Eska Warszawa](screenshots/1.0.0/pulse.png)
 
-[Download U1 Audio 0.3.2](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.3.2) · [Community update on the Snapmaker forum](https://forum.snapmaker.com/t/u1-audio-local-print-chimes-and-internet-radio-for-snapmaker-u1/44510/7)
+Give each print event a sound you recognize from the next room. Put on a radio station while the printer works, or choose a podcast that fits the remaining print time. The printer handles playback through its connected speaker. Your phone or computer is the remote.
 
-![Native panel showing independent input and output selectors, print chimes and the live radio spectrum](screenshots/0.3.2/audio-devices.png)
+**1.0.0 is the first stable release.** The planned feature set is complete. Future maintenance will focus on bug fixes and compatibility. Please [report a problem](https://github.com/AlphaStudioDE/U1-Audio/issues) with your firmware version, installation method, browser and steps to reproduce it.
 
-## Inside the web panel
+## Installation
 
-**Pick the microphone and speaker separately.** A USB microphone can also expose a headphone jack. Choose the microphone under Audio In and your actual speaker under Audio Out, or leave either on Auto. U1 Audio remembers your selection when you reconnect the device.
+If your firmware already includes U1 Audio, open **`http://PRINTER_IP:8766/`** using the printer’s numeric IPv4 address. Update through that distribution. Only one Audio service should run on the printer.
 
-**Find something to play.** Search Radio Browser by station or country, save favorites, or open the dedicated Spotify and YouTube Music players. Playback uses the selected output on the U1. The music players require their respective runtime components on the printer, and Spotify requires Premium.
+### Standalone SSH installer
 
-![Spotify and YouTube Music with search, playback controls and the YouTube Music queue](screenshots/0.3.2/music-players.png)
-
-### Three of the twelve skins
-
-**Waterfall** turns the measured audio spectrum into ridges that recede as the sound changes. Try a short print chime and then a radio station to see the difference.
-
-![Waterfall spectrum showing successive frequency measurements](screenshots/0.3.2/waterfall.png)
-
-| Studio | Light Circuit |
-| --- | --- |
-| ![Studio with a tuner, sampler and amplifier](screenshots/0.3.2/studio.png) | ![Light Circuit with three illuminated navigation targets](screenshots/0.3.2/circuit.png) |
-| Move between instruments on a miniature studio desk. | Navigate between controls in a digital space. |
-
-Native is the default. These screenshots come from the running demo panel with simulated devices and a test audio signal.
-
-## Install 0.3.2
-
-| Setup | Download |
-| --- | --- |
-| Standalone install from Windows | [SSH installer (.exe)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/U1-Audio-SSH-0.3.2-Setup.exe) |
-| Existing Bespok3D installation | [Signed package for local import (.b3)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/u1-audio-0.3.2-signed.b3) |
-| Paxx12 with Audio integrated into Firmware Config | [Offline service archive for USB](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/u1-audio-0.3.2.tar.gz) |
-| Firmware maintainers | [Fluid overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/Fluid-U1-Audio-0.3.2-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.2/Paxx12-U1-Audio-0.3.2-integracja.zip) |
-
-For a standalone installation, enable root SSH on an idle U1, open the installer, select your printer and click **Install**. It requires mounted user storage, a writable init directory, Moonraker, Python and FFmpeg. Use the distribution package to update an integrated service. Removing the standalone service preserves settings and sounds.
-
-Thanks to everyone who tested hardware, shared ideas and reported what happened on their own U1. Special thanks to [Bottega3DLab (ubaccu)](https://github.com/ubaccu) for the translations, Fluidd shortcut idea, Bluetooth testing and panel concept.
-
-## Earlier Paxx desktop installers (0.3.1)
-
-Use one of these installers on your computer if your Snapmaker U1 already
-runs Paxx Extended Firmware.
-
-| Platform | Download | How to start |
+| Computer | Download | Start |
 | --- | --- | --- |
-| Windows 64-bit | [Setup .exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-Setup.exe) | Double-click the downloaded file. |
-| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/u1-audio-paxx-setup_0.3.1_amd64.deb) | Install the package and open **U1 Audio – Paxx Setup** from the applications menu. |
-| Linux x86-64, portable | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-Setup-Linux-x86_64.AppImage) | Mark the file executable and open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`. |
-| Linux x86-64, archive | [tar.gz](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-Setup-Linux-x86_64.tar.gz) | Extract the archive and run the included executable. |
+| Windows x64 | [Setup.exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/U1-Audio-SSH-1.0.0-Setup.exe) · [Command-line ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/U1-Audio-SSH-1.0.0-Windows-Setup.zip) | Run the installer on your PC. |
+| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-ssh-setup_1.0.0_amd64.deb) | Install the package and open **U1 Audio – SSH Setup**. |
+| Linux x86-64 | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/U1-Audio-SSH-1.0.0-Setup-Linux-x86_64.AppImage) · [Portable archive](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/U1-Audio-SSH-1.0.0-Setup-Linux-x86_64.tar.gz) | Make the AppImage executable or extract the archive. |
+| Mac with Apple silicon | [macOS arm64](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/U1-Audio-SSH-1.0.0-Setup-macOS-arm64.zip) | Unzip and open the app. |
+| Mac with Intel processor | [macOS x86-64](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/U1-Audio-SSH-1.0.0-Setup-macOS-x86_64.zip) | Unzip and open the app. |
 
-Linux builds target desktops with glibc 2.35 or later. They were built and
-tested on Ubuntu 22.04.
+The macOS builds are not notarized by Apple. The Windows builds have no Authenticode signature. Check [SHA-256 checksums](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/SHA256SUMS.txt) against the file you downloaded. [Desktop build and launch tests](https://github.com/AlphaStudioDE/U1-Audio/actions/runs/49155056234)
 
-1. Enable SSH on the printer and wait for any print to finish.
-2. Start the installer. Select the discovered printer or enter its IPv4 address.
-3. Confirm the printer's SSH host key on the first connection, then choose
-   **Install or update**. The masked root password field defaults to
-   `snapmaker` and can be changed.
-4. The installer opens the Audio panel in your browser once the service responds.
+1. Wait until printing finishes. Enable root SSH on the U1 and connect your computer to the same trusted network.
+2. Select your printer or enter its IPv4 address. Verify the SSH host key on first connection. Enter the printer’s root password if you changed the default.
+3. Choose **Install or update**. The installer checks the printer and opens the web panel once the service responds.
+4. Connect a USB Audio Class speaker. Open **Settings**, choose **Audio Out** and preview a print sound at low volume.
 
-The installer uses authenticated SSH internally and does not flash firmware.
-**Remove** uninstalls the Audio service from the printer and keeps its sounds
-and settings. Removing the desktop `.deb` uninstalls the launcher on your PC.
+The standalone installer needs Moonraker, Python, FFmpeg with ALSA, mounted user storage and a writable init directory. It does not flash firmware. **Remove** keeps settings and sounds on the U1. Uninstalling the desktop launcher only removes it from your computer. Keep port 8766 on your local network.
 
-The Windows GUI and local discovery were tested. On Ubuntu 22.04, the
-`.deb` was installed and removed, and the GUI launched from the installed
-package and from the AppImage in extraction mode. The published downloads
-were checked by SHA-256. Installation and startup after reboot on a physical
-Paxx printer still need verification. [Successful Linux build and tests](https://github.com/AlphaStudioDE/U1-Audio/actions/runs/46305509899)
+### Firmware packages
 
-## Audio panel in 0.3.1
+| Distribution | Choose this file |
+| --- | --- |
+| Bespok3D | [Signed .b3](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0-signed.b3) for local import in Bespok3D Desktop. [Publisher key](https://github.com/AlphaStudioDE/bespok3d-publisher). |
+| Existing Paxx12 Extended Firmware | [Windows GUI](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-Setup.exe) or [Windows ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-Windows-Setup.zip) for an installation without an integrated Audio service. |
+| Paxx12 with U1 Audio in Firmware Config | Copy the [offline package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0.tar.gz) to the root of a USB drive and install via Firmware Config. |
+| Firmware developers | [Fluid service overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Fluid-U1-Audio-1.0.0-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-integracja.zip) · [Unsigned Bespok3D development package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0.b3) |
 
-Choose separate USB inputs and outputs for microphone tests, radio and print chimes. The service remembers the selected endpoints when ALSA card numbers change. Bluetooth playback can switch back to the saved USB output. The browser offers twelve skins, including sound-reactive visualizations and a compact mobile layout. [Audio routing and native integration API](audio/README.md#usb-input-and-output-selection)
+The Fluid overlay is for integration into a firmware build. It is not a flashable printer image. The browser panel works independently of the touchscreen. Fluidd can open it with a toolbar shortcut.
 
-The output card shows the active speaker and AutoConnect setting. The radio player shows the current station, playback status and volume. The panel uses two columns on desktop and one on mobile, with larger controls, dark dialogs and icons that work offline. This update also fixes language switching and USB import messages.
+## What changed in 1.0.0
 
-![Desktop panel with simulated playback](screenshots/panel.png)
+| Pulse | Resonance | Black Glass |
+| :---: | :---: | :---: |
+| ![Pulse on a phone](screenshots/1.0.0/mobile-pulse.png) | ![Resonance on a phone](screenshots/1.0.0/mobile.png) | ![Mobile equalizer](screenshots/1.0.0/mobile-eq.png) |
 
-[Mobile preview](screenshots/mobile.png) · Both screenshots use simulated device and radio data.
+### Listening
 
-Ideas, screenshots, translation corrections and pull requests are welcome. For layout issues, please include your device, browser and panel language.
+- **Radio** offers search, favorites and browsing by country. Roll the dice for five fresh stations. Use the suggested region or choose another country. Station artwork appears when available.
+- **Podcasts** supports directory search, categories, RSS links, following shows, a queue, listening history, resume, playback speed and a sleep timer. You can also stop at print completion.
+- **Spotify** requires Premium and go-librespot on the printer. **YouTube Music** uses public playback and requires the compatible YouTube runtime. These services depend on provider availability and firmware support. The installers do not bundle every external player.
+- **Equalizer** gives you seven adjustable bands, eight presets and eight sound profiles. Music starts at 5% with its own volume setting. Applying a change can briefly interrupt playback.
 
-## Bluetooth AutoConnect in 0.2.8
+| Browse podcasts | Tune the sound |
+| --- | --- |
+| ![Podcast directory in Analog](screenshots/1.0.0/podcasts.png) | ![Studio equalizer with Bass boost](screenshots/1.0.0/eq.png) |
 
-Open Pair Bluetooth, select a speaker, check AutoConnect and choose Connect and use. You can also enable it for the current output. U1 Audio remembers the paired speaker and checks for its A2DP output every 15 seconds between attempts. Use USB clears the saved preference, including across restarts.
+### Printer sounds and devices
 
-Bespok3D starts a targeted recovery check for the TP-Link UB500 (2357:0604). It requires the two separately installed Realtek firmware files and permission to rebind the USB interface. A controller with a valid address is skipped.
+Assign WAV or MP3 sounds to **start, completion, pause and error**. Upload them from a browser or select **Import from USB** for files at the root of a drive. Follow progress, cancel if necessary and wait for confirmation before removing the drive. The library skips duplicates and stores files under `/userdata/u1-audio/sounds/` by default.
 
-Thanks to [ubaccu (Bottega3DLab)](https://github.com/ubaccu) for tracing the early firmware failure, developing the boot recovery and AutoConnect prototypes, and testing cold power cycles with an SL-200 speaker. The integrated implementation was tested with simulated devices. Physical validation of this release is pending.
+Chimes take priority. Radio reconnects live, podcasts keep their position and the music players try to resume their session and queue. A podcast configured to stop at the end of a print stays stopped.
 
-## Fluidd shortcut recovery
+Select **Audio In** and **Audio Out** independently. Leave them on Auto or choose a specific microphone and speaker. A missing selected device stays selected until it returns. For higher-powered USB speakers use a separate power supply or a powered hub. Bluetooth output requires a compatible adapter, BlueZ, BlueALSA and any necessary adapter firmware. **Use USB** suspends AutoConnect.
 
-U1 Audio 0.2.7 checks the active Fluidd directory every 15 seconds and restores one Audio shortcut after Bespok3D switches to a new Fluidd installation. Wait for the next check, then reload Fluidd.
+![Print sound assignments in Phosphor](screenshots/1.0.0/chimes.png)
 
-If the shortcut is still missing, use the manual recovery documented by **ubaccu (Bottega3DLab)**. On the printer, resolve the active directory with `readlink -f /home/lava/fluidd` and back up its `index.html`. Check which Audio script is present in that directory. If its script tag is missing, add **one** of the following lines before `</body>`:
+## Gallery
 
-- Current U1 Audio, when `u1-audio-shortcut.js` exists: `<script defer src="./u1-audio-shortcut.js"></script>`
-- Older manual installation, when only `u1-audio-icon.js` exists: `<script defer src="./u1-audio-icon.js"></script>`
+Switch interfaces and language in **Settings**. Pulse is the default. The browser draws from a continuous PCM stream measured on the U1. If samples stop arriving, the animation fades and recovers smoothly. The panel targets up to 30 fps and reduces rendering work on slower devices.
 
-Keep a single Audio script tag, leave other shortcuts such as Pushraker in place, and reload Fluidd. If neither Audio script exists, restart U1 Audio and check the active directory again before editing.
+These are desktop and mobile-viewport captures of the web panel connected to a U1 playing live radio. Select a screenshot to inspect it at full size.
 
-## Radio fixes in 0.2.4
+| Pulse | Black Glass | Resonance |
+| --- | --- | --- |
+| ![Pulse](screenshots/1.0.0/pulse.png) | ![Black Glass](screenshots/1.0.0/glass.png) | ![Resonance](screenshots/1.0.0/resonance.png) |
 
-- All five built-in presets now use the same certificate-verifying HTTP(S) relay as Radio Browser. This fixes the FFmpeg TLS certificate errors reproduced on the Snapmaker U1.
-- Added support for legacy SHOUTcast `ICY 200 OK` responses and automatic MP3/AAC format detection. Radio still preserves the stream's channel count and sample rate.
-- Excluded the failing Radio Browser endpoints for **100 NU-DISCO CENTRAL RADIO** (HTTP 404), **100 Hip Hop and RNB FM (Official)** (HTTP 504) and **BH FM 102.1 MHz** (timeout). The filters match the specific station and URL, so a corrected stream can appear again.
+| Analog | Studio | Studio Tape |
+| --- | --- | --- |
+| ![Analog](screenshots/1.0.0/analog.png) | ![Studio](screenshots/1.0.0/studio.png) | ![Studio Tape](screenshots/1.0.0/tape.png) |
 
-## What's new in 0.2.3
+| Classic | Night Shift | Phosphor |
+| --- | --- | --- |
+| ![Classic](screenshots/1.0.0/classic.png) | ![Night Shift](screenshots/1.0.0/night.png) | ![Phosphor](screenshots/1.0.0/phosphor.png) |
 
-- Import WAV and MP3 from the root of a USB drive using **Import from USB**, or upload from the web panel. USB import shows the current file and progress, with **Cancel** and **OK**. Sounds are deduplicated and stored in `/userdata/u1-audio/sounds/`.
-- The web panel supports all **26 locales** shared by the two Fluid GUI builds, including separate Chinese and Portuguese variants and a right-to-left layout for Hebrew.
-- The same **Fluidd shortcut** add-on works for a local Fluidd web root and the Bespok3D Fluidd web root on the printer. It adds **U1 Audio** to the toolbar or shows a floating link and restores the shortcut when Fluidd replaces its web files. The Paxx12 maintainer overlay also adds **Audio** under **Firmware Config → Links**.
-- Connected USB keyboards, pointing devices, touchpads and controllers can appear in the Audio panel. A supported controller can navigate, activate and go back. A USB mouse can move the panel cursor, click and scroll.
-- **Pair Bluetooth**, next to **Import from USB**, adds discovery and pairing for ordinary USB Bluetooth adapters through BlueZ and sends audio to an A2DP output through BlueALSA. **Use USB** switches the output back. A self-pairing Bluetooth transmitter that presents a USB Audio Class output follows the existing USB audio path.
-
-The web additions operate from the Audio panel and preserve the factory touchscreen interface.
-
-## Validate and build
-
-Run the test suite with `python -m unittest discover -s audio -v`.
-Build the Audio release archive for Paxx12 with `python audio/paxx_addon.py dist`.
-The Paxx12 integration ZIP includes the firmware overlay, the pinned Audio
-archive and the maintainer's installation instructions. Distribution through
-Firmware Config becomes available once the overlay is included in a release.
-
-Build the Bespok3D package using the upstream b3-builder CLI:
-`python audio/build_bespok3d.py /path/to/b3-builder/dist/cli/main.js --out dist`.
-The supplied .b3 can be imported locally through Bespok3D Desktop.
+| Kiln | Contour | Waterfall |
+| --- | --- | --- |
+| ![Kiln](screenshots/1.0.0/kiln.png) | ![Contour](screenshots/1.0.0/contour.png) | ![Waterfall](screenshots/1.0.0/waterfall.png) |
 
 ## Verification
+
+The 1.0 development cycle included playback on a Snapmaker U1 with a Jieli USB device, live radio in all twelve skins and tests of the podcast feed and YouTube Music stream using decoded PCM on the printer. The podcast and YouTube tests sent decoded audio to a null output to keep the speaker quiet. Spotify interruption and resume were tested with a simulated player. An end-to-end Premium account test is still open.
+
+Automated tests cover all four print events, podcast queues, stored settings and USB routing. We checked all 64 preset and effect combinations with FFmpeg on the U1. The installer launch checks in GitHub Actions do not replace testing an installation on every firmware.
+
+### Earlier hardware and community tests
 
 | Hardware or environment | Result |
 | --- | --- |
@@ -141,30 +108,35 @@ The supplied .b3 can be imported locally through Bespok3D Desktop.
 | Logitech G502 | The U1 kernel reported movement on both axes, both scroll directions and five mouse buttons. Cursor, click and scroll were verified separately in Edge. The physical mouse-to-panel path still needs a combined test. |
 | BDA PowerA wireless controller (`20d6:0002`) | Detected over USB, with no stick or button events observed over the cable on either U1 or Windows. |
 | Fluidd 1.38.0 and 1.38.1, plus a copy of the Bespok3D Fluidd index from a physical U1 | Verified shortcut installation, restoration after replacing web files, and removal. Updating a running Bespok3D installation still needs a live test. |
-| Bluetooth USB adapter and speaker | Bottega3DLab confirmed pairing and A2DP playback on a Snapmaker U1 with Bespok3D, Fluidd, BlueALSA 4.1.1, a TP-Link UB500 (USB ID `2357:0604`, `bcdDevice 2.00`) and an SL-200 speaker. The test used the BlueALSA enumeration fix and required the Realtek `rtl8761bu_fw.bin` and `rtl8761bu_config.bin` files in `/lib/firmware/rtl_bt/`. Adapter firmware is installed separately. Other adapter revisions and automatic reconnection remain unverified. |
+| Bluetooth USB adapter and speaker | Bottega3DLab confirmed pairing and A2DP playback on a Snapmaker U1 with Bespok3D, Fluidd, BlueALSA 4.1.1, a TP-Link UB500 (USB ID `2357:0604`, `bcdDevice 2.00`) and an SL-200 speaker. The test used the BlueALSA enumeration fix and required the Realtek `rtl8761bu_fw.bin` and `rtl8761bu_config.bin` files in `/lib/firmware/rtl_bt/`. Adapter firmware is installed separately. Bottega3DLab also reported cold-start reconnection with their prototype. |
 
 Touchpad detection was checked with simulated input data. The 26-locale selector and Hebrew layout were checked in Edge. The new packages and the physical USB drive import still need installation and import tests on U1.
 
 Radio preserves the stream sample rate and channel count. Print chimes use 48 kHz stereo.
 
+## Fluidd shortcut recovery
+
+On supported installations, U1 Audio checks the active Fluidd directory every 15 seconds and restores one Audio shortcut after Bespok3D switches to a new Fluidd installation. Wait for the next check, then reload Fluidd.
+
+If the shortcut is still missing, use the manual recovery documented by **ubaccu (Bottega3DLab)**. On the printer, resolve the active directory with `readlink -f /home/lava/fluidd` and back up its `index.html`. Check which Audio script is present in that directory. If its script tag is missing, add **one** of the following lines before `</body>`:
+
+- Current U1 Audio, when `u1-audio-shortcut.js` exists: `<script defer src="./u1-audio-shortcut.js"></script>`
+- Older manual installation, when only `u1-audio-icon.js` exists: `<script defer src="./u1-audio-icon.js"></script>`
+
+Keep a single Audio script tag, leave other shortcuts such as Pushraker in place, and reload Fluidd. If neither Audio script exists, restart U1 Audio and check the active directory again before editing.
+
 ## Community contribution
 
 Thanks to [ubaccu (Bottega3DLab)](https://github.com/ubaccu) for contributing [English, Italian and Polish web translations](https://github.com/ubaccu/U1-Audio/tree/contrib/multilingual-web), proposing and testing an **Audio shortcut in the Bespok3D Fluidd toolbar**, and testing U1 Audio on their own Snapmaker U1. With the Bespok3D package and a **Wetech WI-61 USB Audio Class adapter**, ubaccu confirmed internet radio playback and automatic chimes for print start, pause and completion. They also confirmed that the toolbar shortcut opened the Audio panel from Fluidd on the same printer.
 
-Thanks again to **ubaccu (Bottega3DLab)** for diagnosing two independent Bluetooth failures, testing the BlueALSA ObjectManager fix, identifying the missing Realtek firmware for their TP-Link UB500, and confirming pairing and playback with an SL-200 speaker on their own U1. Their technical report also documented how a Bespok3D update removed the Fluidd toolbar script references and how restoring those references brought the shortcuts back.
+Bottega3DLab also tested the BlueALSA ObjectManager fix, identified missing Realtek firmware for the TP-Link UB500, and confirmed pairing and playback with an SL-200 speaker. Their technical report also documented how a Bespok3D update removed the Fluidd toolbar script references and how restoring those references brought the shortcuts back.
 
-We integrated the translations into the development version and extended them to USB sound import and connected-device labels. We also built on the shortcut idea with one shared add-on for local and Bespok3D Fluidd, a floating fallback when the toolbar is unavailable, and automatic shortcut restoration when a Fluidd update replaces its web files.
+We integrated the translations into the panel and extended them to USB sound import and connected-device labels. We also built on the shortcut idea with one shared add-on for local and Bespok3D Fluidd, a floating fallback when the toolbar is unavailable, and automatic shortcut restoration when a Fluidd update replaces its web files.
 
-## Downloads
+Thanks to everyone who tested a build, reported a problem or suggested a better way to use the panel. Special thanks to Bottega3DLab for the UB500 boot and AutoConnect work and their UI concept. [Project discussion on Snapmaker Forum](https://forum.snapmaker.com/t/u1-audio-local-print-chimes-and-internet-radio-for-snapmaker-u1/44510)
 
-- [U1 Audio 0.3.1 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.3.1)
-- [Windows installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-Setup.exe)
-- [Linux x86-64 installer for existing Paxx firmware](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-Setup-Linux-x86_64.tar.gz)
-- [Linux Debian package (amd64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/u1-audio-paxx-setup_0.3.1_amd64.deb)
-- [Portable Linux AppImage (x86-64)](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-Setup-Linux-x86_64.AppImage)
-- [Previous 0.2.4 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.4)
-- [Fluid Audio overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Fluid-U1-Audio-0.3.1-overlay.tar.gz)
-- [Paxx12 maintainer integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/Paxx12-U1-Audio-0.3.1-integracja.zip)
-- [Bespok3D local package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v0.3.1/u1-audio-0.3.1.b3)
-- [Previous 0.2.3 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.3)
-- [Previous 0.2.2 release](https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v0.2.2)
+## Development
+
+Run `python -m unittest discover -s audio -v` from the repository root. The optional `python audio/verify_skin_panel.py` test uses Playwright and Microsoft Edge. Build local packages with `python audio/build_local_packages.py dist`. See [integration notes](audio/README.md) for audio endpoints and firmware details.
+
+[Release history](https://github.com/AlphaStudioDE/U1-Audio/releases) · [MIT license](LICENSE)

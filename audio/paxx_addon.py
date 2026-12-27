@@ -1,5 +1,6 @@
 """Pinned, offline U1 Audio package and Paxx12 Firmware Config integration."""
 import argparse
+import gzip
 import hashlib
 import io
 from build_service import service_bytes
@@ -7,7 +8,7 @@ from pathlib import Path
 import tarfile
 
 
-VERSION = '1.0.0'
+VERSION = '2.0.0'
 NAME = f'u1-audio-{VERSION}.tar.gz'
 DEFINITION = 'usr/local/share/extended-pkg/u1-audio'
 ACTION = 'usr/local/bin/u1-audio-package'
@@ -46,6 +47,10 @@ case "${1:-}" in
         ;;
     remove)
         /etc/init.d/S98u1-audio stop
+        app=/oem/apps/u1-audio/latest/u1-audio.py
+        if [ -f "$app" ] && [ -f /home/lava/fluidd/index.html ]; then
+            /usr/bin/python3 "$app" --fluidd-root /home/lava/fluidd --remove-fluidd-shortcut
+        fi
         "$pkg" u1-audio clean
         ;;
     *)
@@ -81,12 +86,14 @@ quick_actions:
 
 
 def make_archive(source, target):
-    with tarfile.open(target, 'w:gz') as archive:
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode='w') as archive:
         data = service_bytes(source)
         member = tarfile.TarInfo(f'u1-audio-{VERSION}/u1-audio.py')
         member.mode = 0o755
         member.size = len(data)
         archive.addfile(member, io.BytesIO(data))
+    target.write_bytes(gzip.compress(stream.getvalue(), compresslevel=9, mtime=0))
     with tarfile.open(target) as archive:
         assert archive.getnames() == [member.name]
         assert archive.getmember(member.name).mode == 0o755

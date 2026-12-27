@@ -14,6 +14,14 @@ def verify(tmp):
     service.write_bytes(service_bytes(source))
     app = runpy.run_path(str(service))
     audio = app['Audio'](tmp / 'settings')
+    # Never open a real microphone or query a printer in a browser test.
+    runtime = app['Audio'].snapshot.__globals__
+    runtime['usb_endpoints'] = lambda direction: [dict(
+        name='USB microphone', id='a'*64, port_id='b'*64, port='1', device=0, pcm='test-input'
+    )] if direction == 'c' else []
+    runtime['fan_conditions'] = lambda: {'fan_generic cavity_fan': [.45, 1540]}
+    runtime['check_microphone'] = lambda device, analysis: dict(
+        level=-34 if audio.fan_check.reference else -37, bands=[-48,-43,-39,-44,-51,-60])
     audio.pods.browse=lambda cmd: [dict(title='Przystanek Nauka',artist='Test',feed='https://example.org/rss')]
     heard = []
     audio.play = lambda kind, source, volume: setattr(audio, 'kind', kind) or True
@@ -41,9 +49,77 @@ def verify(tmp):
             assert page.input_value('#design')=='pulse'
             assert page.evaluate("localStorage.getItem('u1-audio-skin')")=='pulse'
             assert not page.locator('#skinHost iframe').count()
+            page.click('[data-page="devices"]')
+            page.check('#quietMode')
+            page.wait_for_function('state.quiet_mode && state.volume===5 && state.radio_volume===5')
+            page.evaluate("localStorage.setItem('podLocale','obsolete value')")
+            page.reload()
+            page.wait_for_function('state?.quiet_mode && document.getElementById("quietMode").checked')
+            assert page.input_value('#podcasts form select') == 'auto'
+            assert page.evaluate('document.getElementById("volume").max') == '5'
+            page.click('[data-page="devices"]')
+            page.click('[data-page="alerts"]')
+            page.wait_for_function("document.getElementById('volume').dataset.setting==='volume'")
+            page.evaluate("""()=>{
+              const slider=document.getElementById('volume');
+              slider.value=3;
+              slider.dispatchEvent(new Event('input'));
+              render(state);
+              if(slider.value!=='3')throw Error('poll interrupted volume edit');
+              slider.dispatchEvent(new Event('change'));
+            }""")
+            page.wait_for_function('state.volume===3 && state.radio_volume===5')
+            assert page.input_value('#reminder') == page.input_value('#cooled') == 'off'
+            assert not page.is_visible('#bedPlan')
+            page.select_option('#reminder','call')
+            page.select_option('#cooled','drops')
+            page.select_option('#bed_threshold','40')
+            page.wait_for_function("state.bed_threshold===40 && state.reminder==='call' && state.cooled==='drops'")
+            for key in ('reminder','cooled'):
+                page.click(f'[data-event="{key}"] button')
+            page.evaluate("()=>requests")
+            assert heard == ['reminder','cooled'],heard
+            heard.clear()
+            page.click('[data-page="devices"]')
+            page.click('#fanTest summary')
+            page.click('#fanMeasure')
+            page.wait_for_selector('#fanPlot .fanBands')
+            page.click('#fanMeasure')
+            page.wait_for_selector('#fanPlot strong')
+            assert '+3.0 dB' in page.inner_text('#fanPlot')
+            assert page.locator('#fanPlot i').count()==12
+            page.uncheck('#quietMode')
+            page.wait_for_function('!state.quiet_mode && state.volume===55 && state.radio_volume===35')
+            page.set_viewport_size({'width':320,'height':750})
+            for code in page.locator('#language option').evaluate_all('(opts)=>opts.map(o=>o.value)'):
+                page.select_option('#language',code)
+                assert page.evaluate("""code=>{
+                    const labels=panelLabels[code]||panelLabels[code.split('-')[0]];
+                    if(!labels)return false;
+                    return Object.entries({podcasts:41,genres:11,effects:13,presets:11,workshop:20}).every(([k,n])=>{
+                      const terms=labels[k].split('|');
+                      return terms.length===n && terms.every(s=>s.trim());
+                    });
+                }""",code),code
+                assert page.locator('#quietRow span').inner_text().strip(),code
+                for view in ('podcast','equalizer','alerts','devices'):
+                    page.evaluate("v=>document.querySelector('[data-page='+v+']').click()",view)
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(code,view)
+                assert page.evaluate("""() => {
+                    const words=(panelLabels[language]||panelLabels[language.split('-')[0]]).workshop.split('|');
+                    return el('fanMeasure').textContent===words[6] && el('reminder').getAttribute('aria-label')===words[0]
+                        && el('cooled').selectedOptions[0].textContent===words[18] && el('pauseClock')!==null;
+                }"""),code
+            page.once('dialog',lambda dialog: dialog.accept())
+            page.click('#fanForget')
+            page.wait_for_function("state.fan_reference===null && document.getElementById('fanPlot').hidden")
+            page.click('#fanTest summary')
+            page.select_option('#language','en-GB')
+            page.set_viewport_size({'width':1050,'height':780})
             for design in ('analog','mix','tape','phosphor','night','kiln','contour','waterfall','classic','glass','resonance','pulse'):
                 page.click('[data-page="devices"]')
                 page.select_option('#design',design)
+                assert page.locator('#quietMode').is_visible(),design
                 for view in ('alerts','equalizer','devices','spotify','youtube','podcast','radio'):
                     page.click(f'[data-page="{view}"]')
                     if view=='podcast':

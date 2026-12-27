@@ -6,12 +6,39 @@ program=/usr/bin/python3
 service=/usr/share/fluid/u1-audio.py
 logfile=/userdata/u1-audio.log
 
+service_running() {
+    case "$pid" in
+        ''|*[!0-9]*|0|1) return 1 ;;
+    esac
+    [ -r "/proc/$pid/cmdline" ] &&
+        tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$service"
+}
+
 case "${1:-}" in
     start)
+        pid=$(cat "$pidfile" 2>/dev/null || true)
+        service_running && exit 0
+        grep -qs ' /userdata ' /proc/mounts || {
+            echo 'U1 Audio needs mounted user storage.' >&2
+            exit 1
+        }
         start-stop-daemon -S -b -m -p "$pidfile" -x "$program" -- "$service" --lan --fluidd-root /home/lava/fluidd >>"$logfile" 2>&1
         ;;
     stop)
-        start-stop-daemon -K -p "$pidfile" -x "$program" || true
+        pid=$(cat "$pidfile" 2>/dev/null || true)
+        if service_running; then
+            start-stop-daemon -K -p "$pidfile" -x "$program" || true
+            # Do not let a replacement compete for the port or the ALSA device.
+            attempts=0
+            while service_running; do
+                [ "$attempts" -lt 7 ] || {
+                    echo 'U1 Audio is still shutting down.' >&2
+                    exit 1
+                }
+                sleep 1
+                attempts=$((attempts+1))
+            done
+        fi
         rm -f "$pidfile"
         ;;
     restart)

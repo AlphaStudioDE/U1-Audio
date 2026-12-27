@@ -3,7 +3,7 @@ import argparse
 import base64
 import gzip
 import hashlib
-from build_service import service_bytes
+from build_service import PackageZip, service_bytes
 from pathlib import Path
 import subprocess
 import sys
@@ -57,6 +57,16 @@ def replace(path, content, mode):
 
 def service(action):
     subprocess.run(['/bin/sh', str(init), action], check=True, timeout=10)
+    if action == 'stop':
+        # Older init scripts returned before the previous listener closed.
+        for _ in range(32):
+            try:
+                with socket.create_connection(('127.0.0.1', 8766), timeout=.25):
+                    pass
+            except ConnectionRefusedError:
+                return
+            time.sleep(.25)
+        raise OSError('U1 Audio is still listening on port 8766.')
 
 
 def request(path, port):
@@ -106,21 +116,22 @@ if old_init is None:
     else:
         sys.exit('Port 8766 is already in use.')
 data.mkdir(mode=0o700, exist_ok=True)
+if old_init is not None:
+    service('stop')
 try:
-    if old_init is not None:
-        service('stop')
     replace(init, script, 0o755)
     replace(app, payload, 0o755)
     service('start')
     for _ in range(20):
         try:
-            if 'speaker' in request('/state', 8766):
+            status = request('/state', 8766)
+            if isinstance(status, dict) and status.get('version') == '@VERSION@' and 'speaker' in status:
                 break
         except (OSError, ValueError):
             pass
         time.sleep(.25)
     else:
-        raise OSError('The Audio panel did not answer on port 8766.')
+        raise OSError('U1 Audio @VERSION@ did not answer on port 8766.')
 except Exception:
     if init.exists():
         service('stop')
@@ -166,7 +177,7 @@ def build(source, target, standalone=False):
     init = init.replace('/usr/share/fluid/u1-audio.py', '/userdata/u1-audio/standalone.py')
     init = init.replace('u1-audio.pid', 'u1-audio-standalone.pid')
     init = init.replace('--fluidd-root /home/lava/fluidd', '')
-    setup = SETUP.replace('@INIT@', repr(init.encode()))
+    setup = SETUP.replace('@INIT@', repr(init.encode())).replace('@VERSION@', VERSION)
     if standalone:
         start = setup.index('test -x /usr/local/bin/extended-pkg')
         end = setup.index('exec /usr/bin/python3', start)
@@ -175,6 +186,12 @@ def build(source, target, standalone=False):
     exit 1
 }
 """ + setup[end:]
+    else:
+        setup = setup.replace('exec /usr/bin/python3 - @ACTION@', """grep -qs ' /userdata ' /proc/mounts || {
+    echo 'U1 Audio needs mounted user storage.' >&2
+    exit 1
+}
+exec /usr/bin/python3 - @ACTION@""")
     setup = setup.replace('@PAYLOAD@', '\n'.join(textwrap.wrap(
         base64.b64encode(gzip.compress(code, mtime=0)).decode(), 76)))
     setup = setup.replace('@SHA256@', hashlib.sha256(code).hexdigest())
@@ -193,7 +210,7 @@ Removal preserves user sounds and settings. Do not run setup during a print.
 If a firmware update replaces the boot service, run setup again.
 If desired, turn SSH back off after verifying the panel.
 """
-    with ZipFile(target, 'w', ZIP_DEFLATED) as archive:
+    with PackageZip(target, 'w', ZIP_DEFLATED) as archive:
         command = ' '.join(line.strip() if line.rstrip().endswith('-or') else line.strip() + ';'
                            for line in POWERSHELL.splitlines())
         command = command.replace('{;', '{').replace('; }', ' }').replace('}; elseif', '} elseif').replace('}; else', '} else')

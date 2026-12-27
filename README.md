@@ -1,15 +1,28 @@
 <p align="center"><img src="audio/logo.svg" width="92" alt="U1 Audio"></p>
 <h1 align="center">U1 Audio</h1>
 <p align="center">Print alerts, music and podcasts on your Snapmaker U1.</p>
-<p align="center"><a href="https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v1.0.0"><b>Download 1.0.0</b></a> · <a href="#installation">Installation</a> · <a href="#gallery">Gallery</a> · <a href="audio/README.md">Integration guide</a> · <a href="LICENSE">MIT</a></p>
+<p align="center"><a href="https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v1.0.0"><b>Stable download 1.0.0</b></a> · <a href="#installation">Installation</a> · <a href="#gallery">Gallery</a> · <a href="audio/README.md">Integration guide</a> · <a href="LICENSE">MIT</a></p>
 
 ![Pulse on a Snapmaker U1 playing Radio Eska Warszawa](screenshots/1.0.0/pulse.png)
 
 Give each print event a sound you recognize from the next room. Put on a radio station while the printer works, or choose a podcast that fits the remaining print time. The printer handles playback through its connected speaker. Your phone or computer is the remote.
 
-**1.0.0 is the first stable release.** The planned feature set is complete. Future maintenance will focus on bug fixes and compatibility. Please [report a problem](https://github.com/AlphaStudioDE/U1-Audio/issues) with your firmware version, installation method, browser and steps to reproduce it.
+## U1 Audio 2.0.0
+
+This source tree contains the 2.0.0 candidate. The download links below point to the published 1.0.0 release. Use the [integration guide](audio/README.md) to build the candidate locally.
+
+- **Quiet mode** caps all three software volume controls at 5%. Enable it in Settings for late sessions. Your daytime levels return when you switch it off. A muted channel stays muted on entry.
+- **Print sounds** can be adjusted from the chimes tab while a station is playing. Short gaps in printer status updates no longer discard the preceding print state.
+- **Pause reminder** plays once after two minutes if the print still needs attention. **Bed cooled** can play a different sound when the bed reaches your chosen temperature after a completed print. Both start off.
+- **Fan sound comparison** in Settings lets you compare the same fans with your own reference at a matching speed. Only summary values are stored. No microphone recording is saved.
+- **Podcasts** keep the elapsed time and visualization in sync after a seek. A missing speaker leaves the next episode queued. The panel checks which episode you selected if another browser changed the queue.
+- **Visualization** distinguishes a delayed sample from a real stop. The browser receives compressed panel assets. The podcast and equalizer controls now have labels for all 26 interface languages.
+
+Please [report a problem](https://github.com/AlphaStudioDE/U1-Audio/issues) with your firmware version, installation method, browser and steps to reproduce it.
 
 ## Installation
+
+The table links to the stable 1.0.0 packages. Choose just one route.
 
 If your firmware already includes U1 Audio, open **`http://PRINTER_IP:8766/`** using the printer’s numeric IPv4 address. Update through that distribution. Only one Audio service should run on the printer.
 
@@ -39,11 +52,11 @@ The standalone installer needs Moonraker, Python, FFmpeg with ALSA, mounted user
 | Bespok3D | [Signed .b3](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0-signed.b3) for local import in Bespok3D Desktop. [Publisher key](https://github.com/AlphaStudioDE/bespok3d-publisher). |
 | Existing Paxx12 Extended Firmware | [Windows GUI](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-Setup.exe) or [Windows ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-Windows-Setup.zip) for an installation without an integrated Audio service. |
 | Paxx12 with U1 Audio in Firmware Config | Copy the [offline package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0.tar.gz) to the root of a USB drive and install via Firmware Config. |
-| Firmware developers | [Fluid service overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Fluid-U1-Audio-1.0.0-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-integracja.zip) · [Unsigned Bespok3D development package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0.b3) |
+| Firmware developers | [FluidU1 service overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Fluid-U1-Audio-1.0.0-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/Paxx12-U1-Audio-1.0.0-integracja.zip) · [Unsigned Bespok3D development package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v1.0.0/u1-audio-1.0.0.b3) |
 
-The Fluid overlay is for integration into a firmware build. It is not a flashable printer image. The browser panel works independently of the touchscreen. Fluidd can open it with a toolbar shortcut.
+Firmware developers can include the FluidU1 overlay in a firmware build. The overlay cannot be flashed directly. The browser panel works independently of the touchscreen. Fluidd can open it with a toolbar shortcut.
 
-## What changed in 1.0.0
+## Listening and print notifications
 
 | Pulse | Resonance | Black Glass |
 | :---: | :---: | :---: |
@@ -63,6 +76,10 @@ The Fluid overlay is for integration into a firmware build. It is not a flashabl
 ### Printer sounds and devices
 
 Assign WAV or MP3 sounds to **start, completion, pause and error**. Upload them from a browser or select **Import from USB** for files at the root of a drive. Follow progress, cancel if necessary and wait for confirmation before removing the drive. The library skips duplicates and stores files under `/userdata/u1-audio/sounds/` by default.
+
+In **Print sounds**, pick a melody to enable either optional alert. Try **Call** for a pause and **Droplets** for cooling, or choose your own files. Set a bed threshold from 25 to 80 °C for the material you use. This only changes when you hear the alert. It does not change the heater setting or determine when a part can be removed. If the printer gives no pause reason, any pause observed during printing can trigger the reminder.
+
+For **Settings → Fan sound comparison**, finish printing, stop playback and keep the room quiet. Select a USB microphone and save a reference with a fan already running. Later, put the same microphone in the same position, keep the same gain and fan speed, and choose **Compare**. The panel shows changes in dB. The measurement is experimental and cannot identify a fault. [Measurement details and limitations](audio/README.md#fan-sound-comparison)
 
 Chimes take priority. Radio reconnects live, podcasts keep their position and the music players try to resume their session and queue. A podcast configured to stop at the end of a print stays stopped.
 
@@ -96,7 +113,7 @@ These are desktop and mobile-viewport captures of the web panel connected to a U
 
 The 1.0 development cycle included playback on a Snapmaker U1 with a Jieli USB device, live radio in all twelve skins and tests of the podcast feed and YouTube Music stream using decoded PCM on the printer. The podcast and YouTube tests sent decoded audio to a null output to keep the speaker quiet. Spotify interruption and resume were tested with a simulated player. An end-to-end Premium account test is still open.
 
-Automated tests cover all four print events, podcast queues, stored settings and USB routing. We checked all 64 preset and effect combinations with FFmpeg on the U1. The installer launch checks in GitHub Actions do not replace testing an installation on every firmware.
+Automated tests cover the four print events, both optional alerts, fan comparisons with synthetic microphone input, podcast queues, stored settings and USB routing. Earlier tests covered all 64 preset and effect combinations with FFmpeg on the U1. The new 2.0.0 alerts and fan comparison still need a physical U1 test.
 
 ### Earlier hardware and community tests
 
@@ -137,6 +154,6 @@ Thanks to everyone who tested a build, reported a problem or suggested a better 
 
 ## Development
 
-Run `python -m unittest discover -s audio -v` from the repository root. The optional `python audio/verify_skin_panel.py` test uses Playwright and Microsoft Edge. Build local packages with `python audio/build_local_packages.py dist`. See [integration notes](audio/README.md) for audio endpoints and firmware details.
+Run `python -m unittest discover -s audio -v` from the repository root. The DSP test uses FFmpeg from PATH or imageio-ffmpeg. The optional `python audio/verify_skin_panel.py` test uses Playwright and Microsoft Edge. Build local packages with `python audio/build_local_packages.py dist`. See [integration notes](audio/README.md) for audio endpoints and firmware details.
 
 [Release history](https://github.com/AlphaStudioDE/U1-Audio/releases) · [MIT license](LICENSE)

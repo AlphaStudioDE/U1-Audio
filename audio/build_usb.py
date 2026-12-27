@@ -40,7 +40,7 @@ def make_fluid_zip(old, new, gui):
         manifest = json.loads(original.read(prefix + 'payload.json'))
         for name, expected in manifest['files'].items():
             if hash_bytes(original.read(prefix + name)) != expected:
-                raise ValueError(f'Input Fluid ZIP checksum mismatch: {name}')
+                raise ValueError(f'Input FluidU1 ZIP checksum mismatch: {name}')
         replacements = {entry: gui, entry + '.sha256': (hash_bytes(gui) + '  ' + entry + '\n').encode()}
         manifest['files'].update({name: hash_bytes(data) for name, data in replacements.items()})
         manifest['source_commit'] = subprocess.check_output(
@@ -150,7 +150,7 @@ def main():
         if isinstance(value, Path):
             setattr(args, key, value.resolve())
     if args.variant == 'fluid' and not all((args.fluid_tar, args.fluid_zip, args.gui)):
-        parser.error('Fluid requires --fluid-tar, --fluid-zip and --gui')
+        parser.error('FluidU1 requires --fluid-tar, --fluid-zip and --gui')
     if args.out.exists():
         parser.error('Output file already exists')
     source = Path(__file__).resolve().parent

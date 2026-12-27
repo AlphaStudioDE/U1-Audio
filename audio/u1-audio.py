@@ -2,8 +2,12 @@
 """Local print chimes and internet radio for the Snapmaker U1."""
 import argparse
 import asyncio
+import base64
 import errno
+from functools import lru_cache
+import gzip
 import hashlib
+import io
 import os
 import shutil
 import stat
@@ -28,24 +32,35 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+VERSION = '2.0.0'
+VOLUMES = ('volume', 'radio_volume', 'music_volume')
+QUIET_LIMIT = 5
+
 SKIN_ASSETS = None  # Populated by build_service.py in standalone packages.
-SKIN_FILES = frozenset({'console.js', 'meter.js', 'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
+SKIN_FILES = frozenset({'console.js', 'labels.js', 'meter.js', 'instruments.js', 'spatial.js', 'circuit.js', 'three.min.js', 'THREE-LICENSE.txt'})
 
 
-def skin_asset(name):
+def skin_asset(name, compressed=False):
     if name not in SKIN_FILES:
         return None
     if SKIN_ASSETS is None:
         try:
-            return (Path(__file__).with_name('skins') / name).read_bytes()
+            raw = (Path(__file__).with_name('skins') / name).read_bytes()
+            return gzip.compress(raw, compresslevel=3, mtime=0) if compressed else raw
         except FileNotFoundError:
             return None
-    import base64
-    import gzip
-    return gzip.decompress(base64.b85decode(SKIN_ASSETS[name]))
+    data = base64.b85decode(SKIN_ASSETS[name])
+    return data if compressed else gzip.decompress(data)
+
+
+@lru_cache(maxsize=1)
+def compressed_panel():
+    return gzip.compress(WEB.encode('utf8'), compresslevel=3, mtime=0)
 
 
 EVENTS = ('start', 'complete', 'pause', 'error')
+OPTIONAL_CUES = ('reminder', 'cooled')
+PAUSE_DELAY = 120
 FLUIDD_SHORTCUT_TAG = b'<script defer src="./u1-audio-shortcut.js"></script>'
 FLUIDD_SHORTCUT_SCRIPTS = re.compile(
     rb"""<script\b[^>]*\s+src\s*=\s*(["'])(?:\./|/)?u1-audio-(?:shortcut|icon)\.js"""
@@ -127,6 +142,8 @@ MELODIES = {
     'finish': (523, 659, 784, 1047),
     'double': (740, 740),
     'alarm': (880, 587, 880),
+    'call': (587, 440, 587),
+    'drops': (784, 659, 523),
 }
 STATIONS = {
     '357': ('Radio 357', 'https://stream.radio357.pl', 'mp3'),
@@ -135,9 +152,10 @@ STATIONS = {
     'swiss': ('Radio Swiss Jazz (CH)', 'https://stream.srg-ssr.ch/m/rsj/mp3_128', 'mp3'),
     'kexp': ('KEXP (US)', 'https://kexp.streamguys1.com/kexp64.aac', 'aac'),
 }
-DEFAULTS = dict(zip(EVENTS, MELODIES))
+DEFAULTS = dict(zip(EVENTS, MELODIES), reminder='off', cooled='off', bed_threshold=35)
 SOUNDS_DIR = Path('/userdata/u1-audio/sounds')
-QUERY = 'http://127.0.0.1:7125/printer/objects/query?print_stats=state,print_duration&webhooks=state&virtual_sdcard=progress'
+OBJECTS = 'http://127.0.0.1:7125/printer/objects/'
+QUERY = OBJECTS + 'query?print_stats&webhooks=state&virtual_sdcard=progress&heater_bed=temperature,target'
 CATALOG_SERVERS = ('de1.api.radio-browser.info', 'nl1.api.radio-browser.info')
 PAGE_SIZE = 16
 RADIO_AGENT = 'Snapmaker-U1-Fluid-Audio/1.0'
@@ -230,6 +248,8 @@ def catalog_page(mode, query, offset, limit=PAGE_SIZE):
 
 
 def stream_address(url):
+    if not isinstance(url, str):
+        raise ValueError('Invalid stream address')
     address = urlsplit(url)
     if (address.scheme not in ('http', 'https') or not address.hostname or
             address.username is not None or address.password is not None or
@@ -331,26 +351,52 @@ def relay_stream(url, pipe, cancel, byte_offset=0):
             pass
 
 
-def moonraker_state(previous,pods=None):
+def moonraker_state(previous, pods=None, details=None):
     if pods: pods.remaining=None
     try:
         with urllib.request.urlopen(QUERY, timeout=0.65) as response:
             status = json.load(response)['result']['status']
         stats=status['print_stats']
         progress=(status.get('virtual_sdcard') or {}).get('progress') or 0
-        if pods and stats['state']=='printing' and 0<progress<1 and stats.get('print_duration'):
-            pods.remaining=int(stats['print_duration']*(1-progress)/progress)
-        return status['print_stats']['state'], status['webhooks']['state']
-    except (OSError, ValueError, KeyError):
+        state, klipper = stats['state'], status['webhooks']['state']
+        if not isinstance(state, str) or not isinstance(klipper, str):
+            return None
+        duration = stats.get('print_duration')
+        if (pods and state=='printing' and isinstance(progress,(float,int)) and
+                0<progress<1 and isinstance(duration,(float,int)) and duration>0):
+            estimate = duration*(1-progress)/progress
+            if math.isfinite(estimate):
+                pods.remaining=int(estimate)
+        if details is not None:
+            details.update(status)
+        return state, klipper
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
         pass
     try:
         with urllib.request.urlopen('http://127.0.0.1:7125/server/info', timeout=0.65) as response:
             klipper = json.load(response)['result']['klippy_state']
         if klipper == 'shutdown':
             return (previous[0] if previous else 'standby'), klipper
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
         pass
     return None
+
+
+class PrinterEvents:
+    """Bridge brief poll gaps but never replay old transitions after a long outage."""
+    def __init__(self):
+        self.previous = None
+        self.last_seen = 0
+
+    def update(self, current, now):
+        if now - self.last_seen > 10:
+            self.previous = None
+        if not current:
+            return None
+        event = print_event(self.previous, current)
+        self.previous = current
+        self.last_seen = now
+        return event
 
 
 def print_event(before, after):
@@ -358,8 +404,8 @@ def print_event(before, after):
         return None
     old, old_klipper = before
     state, klipper = after
-    if klipper == 'shutdown' and old_klipper != klipper:
-        return 'error'
+    if klipper == 'shutdown':
+        return 'error' if old_klipper != klipper and old != 'error' else None
     if state == old:
         return None
     if state == 'error' and old_klipper != 'shutdown':
@@ -367,6 +413,106 @@ def print_event(before, after):
     if state == 'printing' and old != 'paused':
         return 'start'
     return {'complete': 'complete', 'paused': 'pause'}.get(state)
+
+
+def finite_number(value):
+    return type(value) in (float, int) and -1e9 < value < 1e9
+
+
+class WorkshopCues:
+    """Keep timers in RAM. An observation can arm a cue, a saved snapshot cannot."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.last_seen = None
+        self.temperature = self.remind_at = None
+        self.printing = self.hot = self.cooling = False
+        self.cooling_target = None
+        self.job = ''
+        self.below = 0
+
+    def setting_changed(self, key, value):
+        if key == 'reminder' and value == 'off':
+            self.remind_at = None
+        if key == 'bed_threshold':
+            # Editing a threshold must never generate an immediate chime.
+            if self.temperature is None or self.temperature <= value:
+                self.hot = self.cooling = False
+            self.below = 0
+        if key == 'cooled' and value == 'off':
+            self.hot = self.cooling = False
+            self.below = 0
+
+    def snapshot(self):
+        return dict(bed_temperature=self.temperature, cooling=self.cooling,
+                    reminder_seconds=None if self.remind_at is None else
+                    max(0, math.ceil(self.remind_at - time.monotonic())))
+
+    def observe(self, current, details, now, settings, busy=False):
+        if self.last_seen is not None and now - self.last_seen > 10:
+            self.reset()
+        if not current:
+            self.temperature = None
+            self.below = 0
+            return
+        state, klipper = current
+        if klipper != 'ready' or state not in ('printing', 'paused', 'complete', 'standby'):
+            self.reset()
+            return
+        stats = details.get('print_stats') or {}
+        filename = stats.get('filename') or ''
+        if self.job and filename and filename != self.job:
+            self.reset()
+        if filename:
+            self.job = filename
+        self.last_seen = now
+        bed = details.get('heater_bed')
+        temp, target = (bed.get('temperature'), bed.get('target')) if isinstance(bed, dict) else (None, None)
+        self.temperature = round(temp, 1) if finite_number(temp) and 0 < temp < 200 else None
+        threshold = settings['bed_threshold']
+        above = self.temperature is not None and temp > threshold
+        if state != 'paused':
+            self.remind_at = None
+        if state in ('printing', 'paused'):
+            if self.cooling:
+                self.hot = self.cooling = False
+            self.below = 0
+            if settings['cooled'] != 'off' and above:
+                self.hot = True
+            if state == 'printing':
+                self.printing = True
+                return
+            reason = str(stats.get('pause_reason', '')).strip().lower()
+            if settings['reminder'] == 'off' or reason in ('user', 'manual'):
+                self.remind_at = None
+            elif self.printing:
+                self.remind_at = now + PAUSE_DELAY
+            self.printing = False
+            if self.remind_at is not None and now >= self.remind_at and not busy:
+                self.remind_at = None
+                return 'reminder'
+            return
+        if state == 'complete' and self.hot and settings['cooled'] != 'off':
+            self.cooling, self.cooling_target = True, None
+        self.hot = self.printing = False
+        if not self.cooling:
+            return
+        if not finite_number(target) or target < 0:
+            self.below = 0
+            return
+        if self.cooling_target is not None and target > self.cooling_target:
+            self.cooling = False
+            return
+        self.cooling_target = target
+        if target:
+            self.below = 0
+            return
+        # A single bad reading must not announce that the bed has cooled.
+        self.below = self.below + 1 if self.temperature is not None and not above else 0
+        if self.below >= 2 and not busy:
+            self.cooling = False
+            return 'cooled'
 
 
 def alsa_text(path):
@@ -648,7 +794,7 @@ def usb_microphones(root=Path('/proc/asound')):
     return list(usb_pcm_devices('c', root))
 
 
-def check_microphone(device):
+def check_microphone(device, analysis=None):
     """Read a short PCM sample in RAM through ALSA and release the device."""
     import ctypes as c
     import errno
@@ -683,23 +829,217 @@ def check_microphone(device):
             if frames == -errno.EAGAIN or frames == 0:
                 time.sleep(0.01)
                 continue
-            return {'device': device, 'frames': checked(frames), 'sample_rate': rate}
+            checked(frames)
+            if analysis is None:
+                return {'device': device, 'frames': frames, 'sample_rate': rate}
+            if analysis.feed(samples[:frames]):
+                return analysis.result()
         raise TimeoutError('No microphone samples received within two seconds')
     finally:
         alsa.snd_pcm_close(pcm)
 
 
+class FanSpectrum:
+    """Reduce 40 mono windows (1.28 s) to six band powers. No PCM leaves this reader."""
+    size = 512
+    windows = 40
+    # 16 kHz / 512 = 31.25 Hz. Omit DC and the bin immediately next to it.
+    edges = (2, 4, 8, 16, 32, 64, 256)
+
+    def __init__(self):
+        self.pending = []
+        self.power = [0.] * (len(self.edges) - 1)
+        self.count = self.clipped = 0
+        self.hann = [.5 - .5 * math.cos(math.tau * i / self.size) for i in range(self.size)]
+        self.order = [int(f'{i:09b}'[::-1], 2) for i in range(self.size)]
+        self.roots = [complex(math.cos(t), -math.sin(t))
+                      for t in (math.tau*i/self.size for i in range(self.size//2))]
+
+    def feed(self, samples):
+        self.pending.extend(samples)
+        while len(self.pending) >= self.size:
+            window = self.pending[:self.size]
+            del self.pending[:self.size]
+            self.clipped += sum(abs(v) >= 32760 for v in window)
+            mean = sum(window)/self.size
+            bins = [(window[i]-mean)*self.hann[i] for i in self.order]
+            half = 1
+            while half < self.size:
+                stride = self.size // (2*half)
+                for base in range(0, self.size, 2*half):
+                    for j in range(half):
+                        k = base+j
+                        a, b = bins[k], bins[k+half]*self.roots[j*stride]
+                        bins[k], bins[k+half] = a+b, a-b
+                half *= 2
+            for i, (start, end) in enumerate(zip(self.edges, self.edges[1:])):
+                self.power[i] += sum(abs(x)**2 for x in bins[start:end])
+            self.count += 1
+            if self.count == self.windows:
+                self.pending.clear()
+                return True
+        return False
+
+    def result(self):
+        # Two-sided spectrum, periodic Hann mean square 3/8, RMS relative to full scale.
+        scale = 2 / (self.windows * (self.size * 32768)**2 * .375)
+        def db(power):
+            return round(10 * math.log10(max(1e-12, power * scale)), 1)
+        level = db(sum(self.power))
+        if self.count != self.windows or level < -80 or self.clipped > self.size*self.windows*.001:
+            raise ValueError('signal')
+        return dict(level=level, bands=[db(p) for p in self.power])
+
+
+def fan_conditions():
+    """Read only active fan channels. Never issue printer control commands."""
+    try:
+        with urllib.request.urlopen(OBJECTS + 'list', timeout=1) as response:
+            names = json.load(response)['result']['objects']
+        fans = sorted(n for n in names if n == 'fan' or n.startswith(
+            ('fan_generic ', 'heater_fan ', 'controller_fan ', 'temperature_fan ')))
+        params = dict(print_stats='state', webhooks='state', **{n: 'speed,rpm' for n in fans})
+        with urllib.request.urlopen(OBJECTS + 'query?' + urlencode(params, safe=','), timeout=1) as response:
+            status = json.load(response)['result']['status']
+        if status['webhooks']['state'] != 'ready' or status['print_stats']['state'] not in (
+                'standby', 'cancelled', 'complete'):
+            raise ValueError('idle')
+        active = {}
+        for name in fans:
+            speed, rpm = status[name]['speed'], status[name].get('rpm')
+            if not finite_number(speed) or not 0 <= speed <= 1:
+                raise ValueError('telemetry')
+            if rpm is not None and (not finite_number(rpm) or rpm < 0):
+                raise ValueError('telemetry')
+            if speed or rpm:
+                if not speed or rpm == 0:
+                    raise ValueError('unstable')
+                active[name] = [round(speed, 4), round(rpm) if rpm is not None else None]
+        if not active:
+            raise ValueError('telemetry')
+        return active
+    except (OSError, KeyError, TypeError, AttributeError, json.JSONDecodeError,
+            http.client.HTTPException) as exc:
+        raise ValueError('telemetry') from exc
+
+
+def matching_fans(before, after):
+    if before.keys() != after.keys():
+        return False
+    for name, (speed, rpm) in before.items():
+        other, measured = after[name]
+        if abs(speed-other) > .020001 or (rpm is None) != (measured is None):
+            return False
+        if rpm is not None and abs(measured-rpm) > .05*rpm:
+            return False
+    return True
+
+
+class FanCheck:
+    """One user-initiated test at a time, independent of the playback lock."""
+    def __init__(self, data):
+        self.path = data / 'fan-reference.json'
+        self.lock = threading.Lock()
+        self.reference = None
+        try:
+            ref = json.loads(self.path.read_text(encoding='utf8'))
+            if (isinstance(ref, dict) and set(ref) == {'version','input','fans','bands','level'}
+                    and ref['version'] == 1 and isinstance(ref['input'], str)
+                    and re.fullmatch('[a-f0-9]{64}', ref['input']) and
+                    isinstance(ref['fans'], dict) and ref['fans'] and
+                    all(isinstance(pair, list) and len(pair) == 2 and finite_number(pair[0])
+                        and 0 < pair[0] <= 1 and (pair[1] is None or
+                        (finite_number(pair[1]) and pair[1] > 0)) for pair in ref['fans'].values())
+                    and isinstance(ref['bands'], list) and len(ref['bands']) == 6 and
+                    all(finite_number(p) and -120 <= p <= 5 for p in ref['bands']+[ref['level']])):
+                self.reference = ref
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    @staticmethod
+    def input(audio):
+        source = resolve_endpoint(usb_endpoints('c'), audio.settings['audio_in'])
+        if not source or not source['id']:
+            raise ValueError('input')
+        if audio.kind or audio.radio or audio.pending_music or audio.process:
+            raise ValueError('idle')
+        return source
+
+    def run(self, audio, op):
+        if op not in ('reference', 'compare', 'forget'):
+            raise ValueError('Invalid fan check')
+        if not self.lock.acquire(blocking=False):
+            return {'problem': 'busy'}
+        try:
+            if op == 'forget':
+                with audio.lock:
+                    self.path.unlink(missing_ok=True)
+                    self.reference = None
+                return {'reference': None}
+            ref = self.reference
+            if (op == 'compare') != bool(ref):
+                return {'problem': 'changed'}
+            with audio.lock:
+                source, monitor = self.input(audio), audio.monitor
+            if ref and ref['input'] != source['id']:
+                return {'problem': 'input'}
+            start = fan_conditions()
+            if ref and not matching_fans(ref['fans'], start):
+                return {'problem': 'unstable'}
+            with audio.lock:
+                if self.input(audio) != source or monitor is not audio.monitor:
+                    return {'problem': 'changed'}
+            result = check_microphone(source['pcm'], FanSpectrum())
+            end = fan_conditions()
+            if not matching_fans(start, end) or (ref and not matching_fans(ref['fans'], end)):
+                return {'problem': 'unstable'}
+            with audio.lock:
+                if self.input(audio) != source or monitor is not audio.monitor:
+                    return {'problem': 'changed'}
+                if ref:
+                    return {'reference': ref, 'current': result}
+                ref = dict(result, version=1, input=source['id'], fans=start)
+                tmp = self.path.with_suffix('.tmp')
+                try:
+                    tmp.write_text(json.dumps(ref, allow_nan=False), encoding='utf8')
+                    tmp.replace(self.path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+                self.reference = ref
+                return {'reference': ref}
+        except ValueError as exc:
+            code = str(exc)
+            return {'problem': code if code in ('idle','input','signal','telemetry','unstable') else 'failed'}
+        except OSError as exc:
+            return {'problem': 'busy' if exc.errno == errno.EBUSY else 'failed'}
+        finally:
+            self.lock.release()
+
+
 def write_melodies(directory):
+    # A note occurs in several chimes. Synthesize it just once per boot.
+    rendered = {}
     for name, notes in MELODIES.items():
-        frames = bytearray()
         for note in notes:
+            if note in rendered:
+                continue
+            frames = bytearray()
             for i in range(8160):
                 envelope = min(1, i / 300, max(0, (7200 - i) / 900))
                 sample = int(10000 * envelope * math.sin(2 * math.pi * note * i / 48000))
                 frames.extend(struct.pack('<h', sample))
-        with wave.open(str(directory / (name + '.wav')), 'wb') as wav:
+            rendered[note] = frames
+        out = io.BytesIO()
+        with wave.open(out, 'wb') as wav:
             wav.setparams((1, 2, 48000, 0, 'NONE', 'not compressed'))
-            wav.writeframes(frames)
+            wav.writeframes(b''.join(rendered[note] for note in notes))
+        target = directory / (name + '.wav')
+        data = out.getvalue()
+        if target.is_file() and target.stat().st_size == len(data) and target.read_bytes() == data:
+            continue
+        tmp = target.with_suffix('.wav.tmp')
+        tmp.write_bytes(data)
+        tmp.replace(target)
 
 
 class SoundLibrary:
@@ -727,7 +1067,7 @@ class SoundLibrary:
                 continue
             try:
                 name = (directory / 'name').read_text(encoding='utf-8')
-            except OSError:
+            except (OSError, UnicodeError):
                 continue
             sounds.append({'id': directory.name, 'name': name})
         return sorted(sounds, key=lambda sound: sound['name'].casefold())
@@ -892,15 +1232,19 @@ EFFECTS = {
 }
 
 
-def audio_outputs(eq, gain, pcm, output_format=(), speed=1):
+def audio_outputs(eq, gain, pcm, output_format=(), speed=1, trim=0):
     # One DSP chain for playback and the visualizer. Resample only the monitor.
     filters = [EFFECTS[eq['effect']]] if EFFECTS[eq['effect']] else []
     filters.extend(f'equalizer=f={hz}:t=q:w=1:g={db}'
                    for hz, db in zip(EQ_HZ, eq['bands']) if db)
     if speed != 1:
         filters.insert(0,f'atempo={speed}')
+    if trim:
+        # Output -ss only trims the first output. Both sinks need the same
+        # source position, before speed changes and PCM frame counting.
+        filters[:0] = [f'atrim=start={trim}', 'asetpts=PTS-STARTPTS']
     if not filters:
-        return ['-af', f'volume={gain}', *output_format, '-f', 'alsa', pcm,
+        return ['-map', '0:a:0', '-af', f'volume={gain}', *output_format, '-f', 'alsa', pcm,
                 *monitor_output(gain)]
     filters.extend(['alimiter=limit=0.96:level=false', f'volume={gain}', 'asplit=2[out][meter]'])
     return ['-filter_complex_threads', '1', '-filter_complex', '[0:a:0]' + ','.join(filters),
@@ -1118,11 +1462,60 @@ def podcast_feed(url):
 
 
 class Podcasts:
+    speeds = (.75, 1, 1.25, 1.5, 1.75, 2)
+
+    @staticmethod
+    def valid_item(item, episode=True):
+        if not isinstance(item, dict) or not isinstance(item.get('title'), str):
+            return False
+        try:
+            stream_address(item.get('feed'))
+            if not episode:
+                return True
+            stream_address(item.get('url'))
+        except ValueError:
+            return False
+        return (isinstance(item.get('id'), str) and bool(item['id'])
+                and type(item.get('duration')) is int and item['duration'] >= 0)
+
+    def restore(self, saved):
+        # Salvage valid entries independently if an older library is incomplete.
+        if not isinstance(saved, dict):
+            return
+        for key in ('auto', 'finish'):
+            if type(saved.get(key)) is bool:
+                self.db[key] = saved[key]
+        if type(saved.get('speed')) in (int, float) and saved['speed'] in self.speeds:
+            self.db['speed'] = saved['speed']
+        for key in ('follows', 'community', 'history'):
+            group = saved.get(key)
+            if not isinstance(group, dict):
+                continue
+            for uid, item in group.items():
+                if not self.valid_item(item, key == 'history'):
+                    continue
+                if key == 'history':
+                    if uid != item['id']:
+                        continue
+                    if type(item.get('position')) is not int or item['position'] < 0:
+                        item['position'] = 0
+                elif uid != item['feed']:
+                    continue
+                self.db[key][uid] = item
+        for key in ('queue', 'upcoming'):
+            items = saved.get(key)
+            if isinstance(items, list):
+                seen = set()
+                for item in items:
+                    if self.valid_item(item) and item['id'] not in seen:
+                        self.db[key].append(item)
+                        seen.add(item['id'])
+
     def __init__(self, path):
         self.path = path / 'podcasts.json'
         self.db = dict(follows={},history={},queue=[],speed=1,auto=False,finish=False,community={},upcoming=[])
         try:
-            self.db.update(json.loads(self.path.read_text(encoding='utf8')))
+            self.restore(json.loads(self.path.read_text(encoding='utf8')))
         except (OSError,ValueError,TypeError):
             pass
         self.current = None
@@ -1134,8 +1527,12 @@ class Podcasts:
 
     def store(self):
         tmp = self.path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(self.db,ensure_ascii=False),encoding='utf8')
+        data = json.dumps(self.db, ensure_ascii=False).encode('utf8')
+        if data == getattr(self, '_written', None) and self.path.is_file():
+            return
+        tmp.write_bytes(data)
         tmp.replace(self.path)
+        self._written = data
 
     def browse(self, cmd):
         if not self.lock.acquire(False):
@@ -1230,12 +1627,14 @@ class Podcasts:
         pcm=a.output_pcm()
         if not pcm:
             a.notice='no_speaker'
-            return
+            return False
         stream_address(item['url'])
         a.stop_child()
         a.radio=False
         self.current=item
         self.start=max(0,int(position))
+        if item.get('duration'):
+            self.start=min(self.start,item['duration']-1)
         a.stream_cancel=threading.Event()
         args=['/usr/bin/ffmpeg','-nostdin','-loglevel','error','-threads','1','-filter_threads','1',
               '-protocol_whitelist','pipe','-format_whitelist','mp3,aac,mov,ogg,flac,wav',
@@ -1248,16 +1647,16 @@ class Podcasts:
         if type(size)==int and duration>0 and 1500<size/duration<100000:
             near=max(0,min(self.start,duration)-4)
         offset=int(size*near/duration) if near else 0
-        if self.start:
-            args.extend(['-ss',str((self.start-near)/self.db['speed'])])
-        args.extend(audio_outputs(a.settings['equalizer'],a.settings['radio_volume']/100,pcm,
-                                  speed=self.db['speed']))
+        args.extend(audio_outputs(a.settings['equalizer'],a.level('radio_volume')/100,pcm,
+                                  speed=self.db['speed'], trim=self.start-near))
         a.process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
         a.kind='podcast'
         a.notice=''
         threading.Thread(target=a.monitor.drain,args=(a.process.stdout,),daemon=True).start()
         threading.Thread(target=relay_stream,args=(item['url'],a.process.stdin,a.stream_cancel,offset),daemon=True).start()
+        self.db['upcoming']=[e for e in self.db['upcoming'] if e['id']!=item['id']]
         self.save_progress(a)
+        return True
 
     def pause(self,a):
         item,pos=self.current,self.position(a)
@@ -1268,9 +1667,8 @@ class Podcasts:
         op=c.get('op')
         item=c.get('item',{})
         if op in ('follow','community','play','enqueue'):
-            if not isinstance(item,dict) or not isinstance(item.get('title'),str):
+            if not self.valid_item(item, op in ('play','enqueue')):
                 raise ValueError('Invalid item')
-            stream_address(item.get('feed',''))
             if op in ('follow','community'):
                 group=self.db['follows' if op=='follow' else 'community']
                 if item['feed'] in group:
@@ -1278,15 +1676,15 @@ class Podcasts:
                 else:
                     group[item['feed']]=item
             else:
-                stream_address(item.get('url',''))
-                if not isinstance(item.get('id'),str) or type(item.get('duration'))!=int:
-                    raise ValueError('Invalid episode')
                 if op=='play':
-                    self.db['upcoming']=[e for e in c.get('following',[])[:20] if isinstance(e,dict) and
-                        isinstance(e.get('url'),str) and e.get('feed')==item['feed'] and
-                        isinstance(e.get('id'),str) and type(e.get('duration'))==int and
-                        e['url'].startswith(('https://','http://'))]
-                    self.start_episode(a,item,self.db['history'].get(item['id'],{}).get('position',0))
+                    following=c.get('following',[])
+                    if not isinstance(following,list):
+                        raise ValueError('Invalid following episodes')
+                    if not self.start_episode(a,item,self.db['history'].get(item['id'],{}).get('position',0)):
+                        return
+                    self.db['upcoming']=[e for e in following[:20] if self.valid_item(e)
+                        and e['feed']==item['feed'] and e['id']!=item['id']]
+                    self.db['queue']=[e for e in self.db['queue'] if e['id']!=item['id']]
                 elif not any(x['id']==item['id'] for x in self.db['queue']):
                     self.db['queue'].append(item)
         elif op=='toggle' and self.current:
@@ -1294,8 +1692,8 @@ class Podcasts:
                 self.pause(a)
             else:
                 self.start_episode(a,self.current,self.start)
-        elif op=='seek' and self.current:
-            pos=max(0,int(c['value']))
+        elif op=='seek' and self.current and type(c.get('value')) is int:
+            pos=max(0,c['value'])
             if self.current['duration']:
                 pos=min(pos,self.current['duration']-1)
             if a.kind=='podcast':
@@ -1303,25 +1701,26 @@ class Podcasts:
             else:
                 self.start=pos
                 self.save_progress(a)
-        elif op=='speed' and c.get('value') in (.75,1,1.25,1.5,1.75,2):
+        elif op=='speed' and type(c.get('value')) in (int,float) and c['value'] in self.speeds:
             running=a.kind=='podcast'
             if running:
                 self.pause(a)
             self.db['speed']=float(c['value'])
             if running:
                 self.start_episode(a,self.current,self.start)
-        elif op in ('auto','finish'):
-            self.db[op]=bool(c.get('value'))
-        elif op=='timer':
-            self.deadline=time.monotonic()+int(c['value'])*60 if c.get('value') else 0
+        elif op in ('auto','finish') and type(c.get('value')) is bool:
+            self.db[op]=c['value']
+        elif op=='timer' and type(c.get('value')) is int and 0<=c['value']<=1440:
+            self.deadline=time.monotonic()+c['value']*60 if c['value'] else 0
         elif op in ('next','remove','queued'):
-            index=int(c.get('value',0))
-            if not 0<=index<len(self.db['queue']):
+            index=c.get('value',0)
+            if type(index) is not int or not 0<=index<len(self.db['queue']):
                 raise ValueError('No episode')
             entry=self.db['queue'][index]
+            if 'item' in c and (not isinstance(item,dict) or item.get('id')!=entry['id']):
+                raise ValueError('Queue changed')
             if op!='remove':
-                self.start_episode(a,entry,self.db['history'].get(entry['id'],{}).get('position',0))
-                if a.kind!='podcast':
+                if not self.start_episode(a,entry,self.db['history'].get(entry['id'],{}).get('position',0)):
                     return
             self.db['queue'].pop(index)
         elif op=='stop':
@@ -1360,7 +1759,7 @@ class Podcasts:
             if self.db['queue']:
                 self.control(a,dict(op='next'))
             elif self.db['auto'] and self.db['upcoming']:
-                self.start_episode(a,self.db['upcoming'].pop(0))
+                self.start_episode(a,self.db['upcoming'][0])
         else:
             a.notice='playback_error'
 
@@ -1387,14 +1786,20 @@ class Audio:
         self.usb_import = UsbImport(self.sounds)
         self.bluetooth = BluetoothOutput()
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.settings = dict(DEFAULTS, equalizer=dict(effect="normal", bands=[0]*7), volume=55, radio_volume=35, music_volume=5, station='357', reconnect_address='', audio_in='', audio_out='')
+        self.settings = dict(DEFAULTS, equalizer=dict(effect="normal", bands=[0]*7), volume=55, radio_volume=35, music_volume=5, station='357', reconnect_address='', audio_in='', audio_out='', quiet_mode=False)
         self.favorites = {}
         try:
             saved = json.loads((data / 'settings.json').read_text())
             if isinstance(saved, dict):
-                for key, value in saved.items():
+                for key in self.settings:
+                    value = saved.get(key)
                     if self.valid(key, value):
                         self.settings[key] = value
+                if self.settings['quiet_mode']:
+                    for key in VOLUMES:
+                        level = saved.get('quiet_' + key)
+                        self.settings['quiet_' + key] = (level if type(level) is int and
+                            0 <= level <= QUIET_LIMIT else min(self.settings[key], QUIET_LIMIT))
                 favorites = saved.get('favorites', [])
                 if isinstance(favorites, list):
                     for item in favorites[:50]:
@@ -1408,6 +1813,8 @@ class Audio:
         except (OSError, ValueError):
             pass
         write_melodies(data)
+        self.cues = WorkshopCues()
+        self.fan_check = FanCheck(data)
         self.lock = threading.RLock()
         self.radio = False
         self.notice = ''
@@ -1429,6 +1836,11 @@ class Audio:
         return endpoint['pcm'] if endpoint else None
 
     def restart_output(self):
+        if self.kind == 'chime':
+            # Finish the short sound on the old sink. The interrupted source
+            # resolves the new route when it resumes.
+            self.retry_at = 0
+            return
         if self.kind=='podcast':
             self.pods.pause(self)
             if self.output_pcm():
@@ -1475,6 +1887,8 @@ class Audio:
             stop.wait(15)
 
     def valid(self, key, value):
+        if key == 'quiet_mode':
+            return type(value) is bool
         if key == 'equalizer':
             return (isinstance(value, dict) and set(value) == {'effect','bands'}
                     and isinstance(value['effect'], str) and value['effect'] in EFFECTS
@@ -1484,20 +1898,35 @@ class Audio:
             return isinstance(value, str) and (not value or bool(re.fullmatch('[a-f0-9]{64}', value)))
         if key == 'reconnect_address':
             return isinstance(value, str) and (not value or bool(re.fullmatch(self.bluetooth.ADDRESS, value)))
-        if key in EVENTS:
+        if key == 'bed_threshold':
+            return type(value) is int and 25 <= value <= 80
+        if key in EVENTS + OPTIONAL_CUES:
             return isinstance(value, str) and (value == 'off' or value in MELODIES or self.sounds.entry(value) is not None)
         if key == 'station':
             return isinstance(value, str) and value in STATIONS
-        return key in ('volume', 'radio_volume', 'music_volume') and type(value) is int and 0 <= value <= 100
+        return key in VOLUMES and type(value) is int and 0 <= value <= 100
+
+    def level(self, key):
+        return self.settings['quiet_' + key if self.settings['quiet_mode'] else key]
 
     def save(self, key, value):
         if not self.valid(key, value):
             raise ValueError('Invalid audio setting')
-        if key != 'station' and self.settings.get(key) == value:
+        target = 'quiet_' + key if key in VOLUMES and self.settings['quiet_mode'] else key
+        if target != key:
+            value = min(value, QUIET_LIMIT)
+        if key != 'station' and self.settings.get(target) == value:
             return
-        pending = self.settings | {key: value}
+        pending = self.settings | {target: value}
+        if key == 'quiet_mode':
+            for name in VOLUMES:
+                if value:
+                    pending['quiet_' + name] = min(self.settings[name], QUIET_LIMIT)
+                else:
+                    pending.pop('quiet_' + name, None)
         self.store(pending, self.favorites)
         self.settings = pending
+        self.cues.setting_changed(key, value)
         if self.radio and key in ('station', 'radio_volume', 'equalizer'):
             if self.kind == 'radio':
                 self.stop_child()
@@ -1709,7 +2138,7 @@ class Audio:
     def music_sink(self, provider, pcm):
         spotify = provider == 'spotify'
         source = str(Path(self.music_temp.name)/'audio') if spotify else 'pipe:0'
-        gain = self.settings['music_volume']/100
+        gain = self.level('music_volume')/100
         self.process = subprocess.Popen(['/usr/bin/ffmpeg','-nostdin','-loglevel','error',
             '-threads','1','-filter_threads','1','-f','s16le','-ar','44100' if spotify else '48000',
             '-ac','2','-probesize','32','-analyzeduration','0','-i',source,'-vn',
@@ -1872,6 +2301,11 @@ class Audio:
                              daemon=True).start()
         return True
 
+    def finish_chime(self):
+        item, resume = self.pods.current, self.pods.resume
+        self.stop_child(keep_music=True)
+        self.pods.current, self.pods.resume = item, resume
+
     def printer_event(self, event):
         if event=='complete' and self.pods.db['finish']:
             self.pods.control(self,dict(op='stop'))
@@ -1879,7 +2313,7 @@ class Audio:
 
     def chime(self, event):
         name = self.settings[event]
-        if name == 'off' or not self.settings['volume']:
+        if name == 'off' or not self.level('volume'):
             return False
         source = self.data / (name + '.wav') if name in MELODIES else self.sounds.entry(name)
         if source is None:
@@ -1887,7 +2321,7 @@ class Audio:
         item=self.pods.current
         pos=self.pods.position(self)
         resume=self.kind=='podcast' or self.pods.resume
-        ok=self.play('chime', source, self.settings['volume'])
+        ok=self.play('chime', source, self.level('volume'))
         if item and self.kind!='podcast':
             self.pods.current,self.pods.start,self.pods.resume=item,pos,resume
         return ok
@@ -1899,7 +2333,7 @@ class Audio:
             logging.warning('Podcast playback: %s',type(error).__name__)
             self.notice='playback_error'
         self.save_spotify_session()
-        if self.music_worker and (self.music_worker.poll() not in (None, 0) or
+        if self.kind != 'chime' and self.music_worker and (self.music_worker.poll() not in (None, 0) or
                                   (self.kind == 'spotify' and self.music_worker.poll() is not None)):
             self.stop_child()
             self.notice = 'playback_error'
@@ -1916,22 +2350,21 @@ class Audio:
                     self.stop_child()
                     self.notice = 'playback_error'
                 return
-            if self.process.returncode or (self.kind == 'radio' and self.selected):
+            if self.process.returncode or self.kind == 'radio':
                 self.notice = 'playback_error'
                 if self.kind == 'radio':
                     self.retry_at = time.monotonic() + 10
-            interrupted = self.kind=='chime' and self.pods.current
-            resume = self.pods.resume
-            self.stop_child(keep_music=self.kind=='chime')
-            if interrupted:
-                self.pods.current,self.pods.resume=interrupted,resume
+            if self.kind == 'chime':
+                self.finish_chime()
+            else:
+                self.stop_child()
         self.resume_music()
         if self.radio and not self.process and time.monotonic() >= self.retry_at:
             if self.selected:
-                ok = self.play('radio', self.selected['url'], self.settings['radio_volume'])
+                ok = self.play('radio', self.selected['url'], self.level('radio_volume'))
             else:
                 _, url, _ = STATIONS[self.settings['station']]
-                ok = self.play('radio', url, self.settings['radio_volume'])
+                ok = self.play('radio', url, self.level('radio_volume'))
             if not ok:
                 self.retry_at = time.monotonic() + 5
 
@@ -1940,7 +2373,11 @@ class Audio:
         source = resolve_endpoint(inputs, self.settings['audio_in'])
         sink = resolve_endpoint(outputs, self.settings['audio_out'])
         output_pcm = self.bluetooth.pcm() if self.bluetooth.address else sink['pcm'] if sink else None
-        return self.settings | dict(podcast=self.pods.status(self),music_player=dict(track=self.music_track,position=(self.music_frames+self.monitor.frames)//48000 if self.kind=='youtube' else 0,paused=self.music_paused,queue=list(self.music_queue),previous=bool(self.music_history)), spotify_install=self.spotify_install, spotify_installable=os.uname().machine in ('aarch64','arm64') if hasattr(os,'uname') else False, music_backends={'spotify': spotify_binary().is_file(), 'youtube': YOUTUBE_TOOL.is_file()}, audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
+        public = {k: v for k, v in self.settings.items() if not k.startswith('quiet_') or k == 'quiet_mode'}
+        public.update({key: self.level(key) for key in VOLUMES})
+        public.update(self.cues.snapshot())
+        public['fan_reference'] = self.fan_check.reference
+        return public | dict(version=VERSION, quiet_limit=QUIET_LIMIT, podcast=self.pods.status(self),music_player=dict(track=self.music_track,position=(self.music_frames+self.monitor.frames)//48000 if self.kind=='youtube' else 0,paused=self.music_paused,queue=list(self.music_queue),previous=bool(self.music_history)), spotify_install=self.spotify_install, spotify_installable=os.uname().machine in ('aarch64','arm64') if hasattr(os,'uname') else False, music_backends={'spotify': spotify_binary().is_file(), 'youtube': YOUTUBE_TOOL.is_file()}, audio_inputs=inputs, audio_outputs=outputs, resolved_input=source,
                                     resolved_usb_output=sink, output_pcm=output_pcm, radio=self.radio, playing=self.kind or '',
                                     active_station=self.selected['id'] if self.selected else self.settings['station'],
                                     favorites=list(self.favorites),
@@ -2062,21 +2499,30 @@ class Audio:
             if key in ('audio_in', 'audio_out') and value:
                 if not resolve_endpoint(usb_endpoints('c' if key == 'audio_in' else 'p'), value):
                     raise ValueError('USB endpoint unavailable')
+            before = {name: self.level(name) for name in VOLUMES}
             changed = self.settings.get(key) != value
+            if key in VOLUMES and 'quiet_mode' in command and command['quiet_mode'] is not self.settings['quiet_mode']:
+                raise ValueError('Volume profile changed')
             self.save(key, value)
+            if key in VOLUMES:
+                changed = before[key] != self.level(key)
+            if changed and key == 'quiet_mode':
+                if self.kind == 'chime' and value and before['volume'] > self.level('volume'):
+                    self.finish_chime()
+                elif self.kind in ('radio', 'podcast', 'youtube', 'spotify'):
+                    level_key = 'music_volume' if self.kind in ('youtube', 'spotify') else 'radio_volume'
+                    if before[level_key] != self.level(level_key):
+                        self.restart_output()
             if changed and key in ('radio_volume','equalizer') and self.kind=='podcast':
                 self.pods.start_episode(self,self.pods.current,self.pods.position(self))
             if changed and key in ('music_volume','equalizer') and self.kind in ('spotify','youtube'):
                 self.restart_output()
             if key == 'audio_out' and changed and not self.bluetooth.address:
                 self.restart_output()
-        elif action == 'preview' and command.get('event') in EVENTS:
+        elif action == 'preview' and command.get('event') in EVENTS + OPTIONAL_CUES:
             event = command['event']
             if self.preview_event == event and self.process and self.process.poll() is None:
-                paused_item,resume=self.pods.current,self.pods.resume
-                self.stop_child(keep_music=True)
-                self.resume_music()
-                self.pods.current,self.pods.resume=paused_item,resume
+                self.finish_chime()
             elif self.chime(event):
                 self.preview_event = event
         elif action == 'radio' and type(command.get('enabled')) is bool:
@@ -2132,6 +2578,13 @@ class Audio:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def handle(self):
+        # A reload cancels pending requests, including the continuous meter.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
     def stream_pcm(self):
         # One byte identifies the source, then 2048 stereo s16le frames.
         # Zero is an idle heartbeat with no payload. Never queue old windows.
@@ -2161,8 +2614,12 @@ class Handler(BaseHTTPRequestHandler):
                 stamp,block=current
                 if source and current is not last and time.monotonic()-stamp<.25:
                     self.wfile.write(bytes([source])+block)
-                else:
+                elif not source:
                     self.wfile.write(b'\0')
+                elif select.select([self.connection], [], [], 0)[0]:
+                    # Client went away during a stall. While a source is live,
+                    # let the meter decay naturally instead of signalling stop.
+                    break
                 last=current
         except OSError:
             return
@@ -2285,9 +2742,23 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return str(ip) == self.connection.getsockname()[0] and port == str(self.server.server_port)
 
-    def send(self, code, data, mime='application/json', source=None):
+    def accepts_gzip(self):
+        for item in self.headers.get('Accept-Encoding', '').lower().split(','):
+            encoding, *options = item.strip().split(';')
+            if encoding.strip() == 'gzip':
+                try:
+                    return all(float(opt.split('=', 1)[1]) > 0 for opt in options
+                               if opt.strip().startswith('q='))
+                except ValueError:
+                    return False
+        return False
+
+    def send(self, code, data, mime='application/json', source=None, compressed=False):
         self.send_response(code)
         self.send_header('Content-Type', mime)
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
         if source:
             self.send_header('X-Audio-Source',source)
         self.send_header('Content-Length', str(len(data)))
@@ -2304,17 +2775,21 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_host():
             self.reply(403, {})
         elif self.path == '/':
-            self.send(200, WEB.encode(), 'text/html; charset=utf-8')
+            compressed = self.accepts_gzip()
+            self.send(200, compressed_panel() if compressed else WEB.encode(), 'text/html; charset=utf-8',
+                      compressed=compressed)
         elif urlsplit(self.path).path == '/fluidd-health.svg':
             self.send(200, b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
                       'image/svg+xml')
         elif self.path.startswith('/skins/'):
             name = self.path[len('/skins/'):]
-            asset = skin_asset(name)
+            compressed = self.accepts_gzip()
+            asset = skin_asset(name, compressed)
             if asset is None:
                 self.reply(404, {})
             else:
-                self.send(200, asset, 'text/javascript' if name.endswith('.js') else 'text/plain')
+                self.send(200, asset, 'text/javascript' if name.endswith('.js') else 'text/plain',
+                          compressed=compressed)
         elif self.path == '/state':
             with self.server.audio.lock:
                 snapshot = self.server.audio.snapshot()
@@ -2397,6 +2872,10 @@ class Handler(BaseHTTPRequestHandler):
             if command.get('action') == 'music_query':
                 self.reply(200,self.server.audio.music_query(command))
                 return
+            if command.get('action') == 'fan_check':
+                audio = self.server.audio
+                self.reply(200, audio.fan_check.run(audio, command.get('op')))
+                return
             if command.get('action') == 'check_input':
                 audio = self.server.audio
                 with audio.lock:
@@ -2404,7 +2883,12 @@ class Handler(BaseHTTPRequestHandler):
                 if source is None:
                     raise ValueError('USB input unavailable')
                 try:
-                    sample = check_microphone(source['pcm'])
+                    if not audio.fan_check.lock.acquire(blocking=False):
+                        raise OSError(errno.EBUSY, 'Microphone busy')
+                    try:
+                        sample = check_microphone(source['pcm'])
+                    finally:
+                        audio.fan_check.lock.release()
                 except OSError as exc:
                     if exc.errno != errno.EBUSY:
                         raise
@@ -2462,6 +2946,7 @@ WEB = """<!doctype html><html lang="en" data-skin="native"><meta charset="utf-8"
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>U1 Audio</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJVMSBBdWRpbyI+DQogIDxyZWN0IHg9IjEiIHk9IjEiIHdpZHRoPSIxMjYiIGhlaWdodD0iMTI2IiByeD0iMzAiIGZpbGw9IiMxMjEyMTciIHN0cm9rZT0iIzMxMzEzNyIgc3Ryb2tlLXdpZHRoPSIyIi8+DQogIDxnIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCI+DQogICAgPHBhdGggZD0iTTI1IDM3VjY5YTI2IDI2IDAgMCAwIDUyIDBWMzciIHN0cm9rZT0iI2ZmZjllZiIgc3Ryb2tlLXdpZHRoPSIxMiIvPg0KICAgIDxwYXRoIGQ9Ik00MyA0OXYxNG0xNi0zMHY0MyIgc3Ryb2tlPSIjZmY1NjM4IiBzdHJva2Utd2lkdGg9IjkiLz4NCiAgICA8cGF0aCBkPSJtOTMgNDYgMTItOXY1NyIgc3Ryb2tlPSIjZmY1NjM4IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2Utd2lkdGg9IjEyIi8+DQogIDwvZz4NCjwvc3ZnPg==">
+<link rel="preload" href="/skins/labels.js" as="script">
 <link rel="preload" href="/skins/console.js" as="script">
 <link rel="preload" href="/skins/meter.js" as="script">
 <style id="startup">html{background:#10141a!important}body{visibility:hidden!important}</style>
@@ -2989,7 +3474,7 @@ dialog::backdrop{background:#0b100fd9}
 <p><button id="usbCancel" type="button" data-i18n="Anuluj">Anuluj</button><button id="usbOk" type="button" hidden>OK</button></p>
 </dialog></section>
 </main>
-<script src="/skins/console.js"></script><script src="/skins/meter.js"></script><script>
+<script src="/skins/labels.js"></script><script src="/skins/console.js"></script><script src="/skins/meter.js"></script><script>
 const el=id=>document.getElementById(id);
 el('routeToggle').onclick=()=>{
   const fields=el('routeFields');
@@ -5395,10 +5880,10 @@ function applyLanguage(){
   for(const node of document.querySelectorAll('[data-i18n-placeholder]')){
     node.placeholder=t(node.dataset.i18nPlaceholder);node.setAttribute('aria-label',node.placeholder);
   }
-  for(const [key,name] of Object.entries(events)){
-    const select=el(key);select.previousElementSibling.textContent=t(name);
-    select.setAttribute('aria-label',t(name));
-    for(const option of select.options)if(options[option.value])option.textContent=t(options[option.value]);
+  for(const [key,name] of Object.entries(cues)){
+    const select=el(key);select.previousElementSibling.textContent=cueText(name);
+    select.setAttribute('aria-label',cueText(name));
+    for(const option of select.options)if(options[option.value])option.textContent=cueText(options[option.value]);
     previews[key].textContent=t(state?.preview_event===key?'Stop':'Odsłuch');
   }
   window.consoleUI?.translate();
@@ -5407,8 +5892,11 @@ function applyLanguage(){
   for(const [id,key] of Object.entries(messageKeys))message(id,key);
 }
 
-const options={off:'Wyłączony',rise:'Wznosząca',finish:'Fanfara',double:'Podwójny ton',alarm:'Alarm'};
+const options={off:'Wyłączony',rise:'Wznosząca',finish:'Fanfara',double:'Podwójny ton',alarm:'Alarm',call:17,drops:18};
 const events={start:'Start',complete:'Zakończenie',pause:'Pauza',error:'Błąd'};
+const cues={...events,reminder:0,cooled:1};
+const cueText=name=>typeof name==='number'
+  ?(panelLabels[language]||panelLabels[language.split('-')[0]]||panelLabels.en).workshop.split('|')[name]:t(name);
 let state, requests=Promise.resolve(), catalogue, generation=0, rows=[];
 const previews={};
 let controller, pointer;
@@ -5527,13 +6015,18 @@ function render(next,changed){
 
   state=next;
   renderUsb(next.usb_import);
-  for(const key of [...Object.keys(events),'volume','radio_volume'])
+  for(const key of ['volume','radio_volume']){
+    const slider=el(key);
+    if(!slider.dataset.setting)slider.max=next.quiet_mode?next.quiet_limit:100;
+  }
+  for(const key of [...Object.keys(cues),'volume','radio_volume'])
     if((key!=='volume'||!el(key).dataset.setting)&&(document.activeElement!==el(key)||changed===key))el(key).value=next[key];
   for(const key of ["volume","radio_volume"])el(key).oninput();
   for(const [key,button] of Object.entries(previews))
     {
       button.dataset.icon=next.preview_event===key?'stop':'speaker';
       button.textContent=next.preview_event===key?t('Stop'):t('Odsłuch');
+      button.disabled=next[key]==='off'&&next.preview_event!==key;
     }
   if(!el('station').value)el('station').value=next.station;
   updatePreset();
@@ -5543,7 +6036,8 @@ function render(next,changed){
   const inputKinds={keyboard:'Klawiatura',touchpad:'Touchpad',joystick:'Kontroler',pointer:'Wskaźnik'};
   el('usbInputs').hidden=!inputs.length;
   el('usbInputs').textContent=inputs.map(input=>t(inputKinds[input.kind])+': '+input.name).join(' · ');
-  message('status',next.notice==='playback_error'&&!next.radio?'Błąd odtwarzania':'');
+  message('status',next.notice==='no_speaker'&&!next.speaker?'Brak głośnika USB Audio Class. Podłącz głośnik do U1.':
+    next.notice==='playback_error'&&!next.radio?'Błąd odtwarzania':'');
   updateRows();
 }
 function updatePreset(){
@@ -5568,7 +6062,7 @@ function updatePreset(){
   el('checkInput').disabled=!state.resolved_input;
   el('outputName').textContent=state.bluetooth_output?'Bluetooth · '+(state.bluetooth_name||state.bluetooth_output):
     state.speaker?(state.resolved_usb_output?.name||'USB Audio'):t('Brak głośnika USB Audio Class. Podłącz głośnik do U1.');
-  el('autoState').textContent=t('AutoConnect')+' · '+(state.reconnect_address?'✓':'— '+t('Wyłączony'));
+  el('autoState').textContent=t('AutoConnect')+' · '+(state.reconnect_address?'✓':t('Wyłączony'));
   el('nowPlaying').textContent=state.radio?state.active_name||station:station;
   el('playState').textContent=state.radio?t(state.notice==='playback_error'?'Błąd odtwarzania':
     state.playing==='radio'?'Radio gra':'Łączenie ze stacją…'):'';
@@ -5725,12 +6219,12 @@ async function load(mode,query='',offset=0){
     if(current===generation)message('catalogStatus','Nie udało się pobrać katalogu. Spróbuj ponownie.');
   }
 }
-for(const [key,name] of Object.entries(events)){
+for(const [key,name] of Object.entries(cues)){
   const row=document.createElement('div'), title=document.createElement('label'),
     select=document.createElement('select'), preview=document.createElement('button');
   row.className="eventRow";row.dataset.event=key;title.htmlFor=key;
-  title.textContent=t(name);select.id=key;select.setAttribute('aria-label',t(name));
-  for(const [value,text] of Object.entries(options))select.add(new Option(t(text),value));
+  title.textContent=cueText(name);select.id=key;select.setAttribute('aria-label',cueText(name));
+  for(const [value,text] of Object.entries(options))select.add(new Option(cueText(text),value));
   select.onchange=()=>set(key,select.value);
   preview.dataset.icon='speaker';
   previews[key]=preview;preview.textContent=t('Odsłuch');preview.onclick=()=>send({action:'preview',event:key});
@@ -5741,10 +6235,11 @@ for(const key of ['volume','radio_volume']){
   slider.oninput=()=>{
     const percent=slider.value+'%';
     slider.nextElementSibling.value=percent;
-    slider.style.setProperty('--amount',percent);
-    if(key==='volume')slider.style.setProperty('--dial-angle',(Number(slider.value)*2.7-135)+'deg');
+    const ratio=slider.value/slider.max;
+    slider.style.setProperty('--amount',ratio*100+'%');
+    if(key==='volume')slider.style.setProperty('--dial-angle',(ratio*270-135)+'deg');
   };
-  slider.onchange=()=>set(key,Number(slider.value));
+  slider.onchange=()=>send({action:'set',key,value:+slider.value,quiet_mode:state?.quiet_mode});
   slider.oninput();
 }
 el('station').onchange=updatePreset;
@@ -5801,10 +6296,10 @@ async function refreshSounds(){
   list.hidden=!sounds.length;
   el('libraryCount').hidden=!sounds.length;
   el('libraryCount').textContent=String(sounds.length);
-  for(const key of Object.keys(events)){
+  for(const key of Object.keys(cues)){
     const select=el(key);
     const current=state?.[key]??select.value;
-    select.replaceChildren(...Object.entries(options).map(([value,name])=>new Option(t(name),value)),
+    select.replaceChildren(...Object.entries(options).map(([value,name])=>new Option(cueText(name),value)),
                            ...sounds.map(sound=>new Option(sound.name,sound.id)));
     select.value=current;
   }
@@ -6223,7 +6718,7 @@ def run():
     threading.Thread(target=audio.reconnect_loop, args=(stop,), daemon=True).start()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    previous = None
+    events = PrinterEvents()
     next_shortcut_check = 0
     try:
         while not stop.is_set():
@@ -6234,15 +6729,22 @@ def run():
                     sync_fluidd_shortcut(args.fluidd_root)
                 except OSError:
                     logging.exception('Could not refresh Fluidd shortcut')
-            current = moonraker_state(previous,audio.pods)
+            details = {}
+            current = moonraker_state(events.previous, audio.pods, details)
             with audio.lock:
-                if current:
-                    if event := print_event(previous, current):
+                try:
+                    now = time.monotonic()
+                    event = events.update(current, now)
+                    extra = audio.cues.observe(current, details, now, audio.settings,
+                                               busy=bool(event) or audio.kind == 'chime')
+                    if event:
                         audio.printer_event(event)
-                    previous = current
-                else:
-                    previous = None
-                audio.tick()
+                    elif extra:
+                        audio.printer_event(extra)
+                    audio.tick()
+                except (OSError, ValueError, http.client.HTTPException):
+                    audio.notice = 'playback_error'
+                    logging.exception('Audio event processing failed')
             stop.wait(0.75)
     finally:
         server.shutdown()

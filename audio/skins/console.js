@@ -42,18 +42,39 @@ function buildConsole(current, notes) {
   if(legacy)return {translate,visible:()=>false,paint(){},sync(){}};
   appearance.lastChild.append(el('language'));
   one('.output').prepend(appearance);
+  const quietNames={
+    cs:'Tichý režim',da:'Stille tilstand',de:'Leiser Modus',el:'Αθόρυβη λειτουργία',en:'Quiet mode',
+    es:'Modo silencioso',fi:'Hiljainen tila',fr:'Mode discret',he:'מצב שקט',hu:'Halk mód',id:'Mode senyap',
+    it:'Modalità silenziosa',nb:'Stille modus',nl:'Stille modus',pl:'Tryb cichy',pt:'Modo silencioso',
+    ro:'Mod silențios',ru:'Тихий режим',sk:'Tichý režim',sv:'Tyst läge',tr:'Sessiz mod',uk:'Тихий режим',
+    vi:'Chế độ yên tĩnh','zh-CN':'轻声模式','zh-TW':'輕聲模式'
+  };
+  const quietRow=document.createElement('label');
+  quietRow.id='quietRow';
+  quietRow.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg><span></span><bdi></bdi><input type="checkbox" role="switch" id="quietMode">';
+  appearance.after(quietRow);
+  const quiet=el('quietMode');
+  quiet.disabled=true;
+  quiet.onchange=async()=>{
+    quiet.disabled=true;
+    try{await set('quiet_mode',quiet.checked)}
+    finally{quiet.checked=!!state?.quiet_mode;quiet.disabled=false}
+  };
   oldOptions.hidden=true;
   const equalizer=document.createElement('section');
   equalizer.id='equalizer';
   equalizer.innerHTML='<h2>Equalizer</h2><h3 id="eqPresetTitle"></h3><div class="eqModes eqPresets" role="group" aria-labelledby="eqPresetTitle"></div><div class="eqBands"></div><h3 id="eqEffectTitle"></h3><div class="eqModes eqEffects" role="group" aria-labelledby="eqEffectTitle"></div><div class="eqActions"><small role="status"></small><button type="button"></button><button type="button"></button></div>';
   const profiles=['normal','analog','vinyl','concert','tape','voice','night','compact'];
-  const eqText={
-    pl:['Normalny','Radio analogowe','Winyl','Koncert','Kaseta','Głos','Nocny','Mały głośnik','Wyzeruj','Zastosuj','Po zastosowaniu ustawień odtwarzanie może na chwilę się zatrzymać.','Zapisano','Nie udało się zapisać ustawień'],
-    en:['Normal','Analog radio','Vinyl','Concert','Cassette','Voice','Night','Small speaker','Reset','Apply','Playback may pause briefly when you apply changes.','Saved','Could not save settings'],
-    de:['Normal','Analogradio','Vinyl','Konzert','Kassette','Sprache','Nacht','Kleiner Lautsprecher','Zurücksetzen','Anwenden','Beim Anwenden kann die Wiedergabe kurz pausieren.','Gespeichert','Speichern fehlgeschlagen'],
-    it:['Normale','Radio analogica','Vinile','Concerto','Cassetta','Voce','Notte','Piccolo diffusore','Ripristina','Applica','La riproduzione potrebbe interrompersi brevemente durante le modifiche.','Salvato','Salvataggio non riuscito']
-  };
-  const eqWords=()=>eqText[language.split('-')[0]]||eqText.en;
+  let loadedLanguage, copy;
+  function panelCopy(locale=language){
+    const labels=panelLabels[locale]||panelLabels[locale.split('-')[0]]||panelLabels.en;
+    if(loadedLanguage!==labels){
+      copy=Object.fromEntries(Object.entries(labels).map(([k,v])=>[k,v.split('|')]));
+      loadedLanguage=labels;
+    }
+    return copy;
+  }
+  const eqWords=()=>panelCopy().effects;
   const [eqReset,eqApply]=equalizer.querySelectorAll('.eqActions button');
   const eqStatus=equalizer.querySelector('small');
   let eqDraft='',eqDirty=false;
@@ -65,7 +86,7 @@ function buildConsole(current, notes) {
   });
   const eqBands=['63','160','400','1k','2.5k','6.3k','12k'].map(hz=>{
     const label=document.createElement('label');
-    label.innerHTML='<output></output><input type="range" min="-9" max="9" step="1" value="0"><b>'+hz+' Hz</b>';
+    label.innerHTML='<output></output><input type="range" min="-9" max="9" step="1" value="0"><b>'+hz+'<span> Hz</span></b>';
     const input=label.querySelector('input');
     input.ariaLabel=hz+' Hz';
     input.oninput=eqChanged;
@@ -84,12 +105,6 @@ function buildConsole(current, notes) {
     [4,2,-2,-1,1,3,4],
     [-3,-2,0,2,4,1,0]
   ];
-  const eqNames={
-    pl:['Presety','Efekty dźwiękowe','Normal','Mocny bas','Rock','Pop','Jazz','Klasyka','Elektronika','Wokal'],
-    en:['Presets','Sound effects','Normal','Bass boost','Rock','Pop','Jazz','Classical','Electronic','Vocals'],
-    de:['Presets','Klangeffekte','Normal','Mehr Bass','Rock','Pop','Jazz','Klassik','Elektro','Gesang'],
-    it:['Preset','Effetti audio','Normale','Bassi forti','Rock','Pop','Jazz','Classica','Elettronica','Voce']
-  };
   const presetKeys=eqCurves.map(curve=>{
     const button=document.createElement('button');
     button.type='button';
@@ -101,7 +116,8 @@ function buildConsole(current, notes) {
     return button;
   });
   function eqRender(){
-    const names=eqNames[language.split('-')[0]]||eqNames.en;
+    const names=panelCopy().presets;
+    equalizer.querySelector('h2').textContent=names[10];
     equalizer.querySelector('#eqPresetTitle').textContent=names[0];
     equalizer.querySelector('#eqEffectTitle').textContent=names[1];
     presetKeys.forEach((button,i)=>{
@@ -136,13 +152,7 @@ function buildConsole(current, notes) {
   };
   const podcasts=document.createElement('div');
   podcasts.id='podcasts';
-  const podLabels=()=>language.startsWith('pl')?
-    'Podcasty|Odkrywaj|Kategorie|Obserwowane|Kontynuuj|Kolejka|Szukaj audycji, odcinka, autora lub wklej RSS|Szukaj|Lokalne|Wszystkie języki|Popularne|Najnowsze|Losuj|Druk 3D|Społeczność|Na czas wydruku|Obserwuj|Przestań obserwować|Poleć na tej U1|Usuń polecenie|Następny automatycznie|Zatrzymaj po wydruku|Wyłącznik|Brak wyników|Nie udało się pobrać podcastów. Spróbuj ponownie.|Brak szacowanego czasu wydruku|Wróć|Odtwórz|Dodaj do kolejki|Usuń|Prędkość|Wyszukiwanie…|Inny język|Odcinki|Pozostało|Szukaj w odcinkach|Polecenia użytkowników tej drukarki|Pauza|Wyłączony|Szukaj odcinków'.split('|'):
-    language.startsWith('de')?
-    'Podcasts|Entdecken|Kategorien|Abonniert|Fortsetzen|Warteschlange|Podcast, Folge, Autor oder RSS-Adresse|Suchen|Lokal|Alle Sprachen|Beliebt|Neueste|Zufall|3D-Druck|Community|Bis Druckende|Abonnieren|Abo beenden|Auf diesem U1 empfehlen|Empfehlung entfernen|Automatisch weiter|Bei Druckende stoppen|Schlaftimer|Keine Ergebnisse|Podcasts konnten nicht geladen werden.|Keine Druckzeit verfügbar|Zurück|Wiedergeben|Einreihen|Entfernen|Tempo|Suche…|Andere Sprache|Folgen|Verbleibend|Folgen filtern|Empfehlungen an diesem Drucker|Pause|Aus|Folgen suchen'.split('|'):
-    language.startsWith('it')?
-    'Podcast|Scopri|Categorie|Seguiti|Riprendi|Coda|Podcast, episodio, autore o RSS|Cerca|Locali|Tutte le lingue|Popolari|Recenti|Casuale|Stampa 3D|Comunità|Durante la stampa|Segui|Non seguire|Consiglia su questa U1|Rimuovi consiglio|Prossimo episodio|Ferma a fine stampa|Timer|Nessun risultato|Impossibile caricare i podcast.|Stima di stampa non disponibile|Indietro|Riproduci|Aggiungi alla coda|Rimuovi|Velocità|Ricerca…|Lingua diversa|Episodi|Rimane|Filtra episodi|Consigli su questa stampante|Pausa|Disattivato|Cerca episodi'.split('|'):
-    'Podcasts|Discover|Categories|Following|Resume|Queue|Find a show, episode, author or paste RSS|Search|Local|All languages|Popular|Latest|Shuffle|3D printing|Community|Fits this print|Follow|Unfollow|Recommend on this U1|Remove recommendation|Autoplay next|Stop after print|Sleep timer|No results|Could not load podcasts. Try again.|Print time estimate unavailable|Back|Play|Add to queue|Remove|Speed|Searching…|Different language|Episodes|Remaining|Filter episodes|Recommendations from users of this printer|Pause|Off|Search episodes'.split('|');
+  const podLabels=()=>panelCopy().podcasts;
   let words,podLang,podView=1,podMode=10,podToken=0,podFeed=null,podLib={},podBusy=false,podGenre='';
   const podNode=(tag,txt,cls='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=txt;return n};
   const podBtn=(txt,fn,tip=txt)=>{const b=podNode('button',txt);b.type='button';b.title=b.ariaLabel=tip;b.onclick=fn;return b};
@@ -170,7 +180,7 @@ function buildConsole(current, notes) {
     slider.onchange=()=>{podBusy=false;podCmd('seek',+slider.value)};
     slider.oninput=()=>{podBusy=true;one('#podcasts output').textContent=podTime(+slider.value)};
     slider.onblur=slider.onpointercancel=()=>podBusy=false;
-    one('#podcasts summary').textContent=({pl:'Opcje odtwarzania',de:'Wiedergabeoptionen',it:'Opzioni di riproduzione'})[language.split('-')[0]]||'Playback options';
+    one('#podcasts summary').textContent=words[40];
     const prefs=one('#podcasts .podPrefs');
     for(const [op,index,values] of [['speed',30,[.75,1,1.25,1.5,1.75,2]],['timer',22,[0,10,15,30,45,60,90,120]],['auto',20],['finish',21]]){
       const l=podNode('label',words[index]),input=podNode(values?'select':'input','');
@@ -187,8 +197,12 @@ function buildConsole(current, notes) {
     const names=new Intl.DisplayNames([language],{type:'language'});
     const flag=cc=>Array.from(cc,c=>String.fromCodePoint(c.charCodeAt(0)+127397)).join('');
     for(const [id,title] of [['auto','Auto · '+names.of(language)],['local',words[8]],['all',words[9]],...locales.map(l=>[l,flag(l.slice(-2))+' '+names.of(l)])])select.add(new Option(title,id));
-    select.value=localStorage.getItem('podLocale')||'auto';
-    select.onchange=()=>{localStorage.setItem('podLocale',select.value);podBrowse(1,10)};
+    try{select.value=localStorage.getItem('podLocale')||'auto'}catch{}
+    if(!select.value)select.value='auto';
+    select.onchange=()=>{
+      try{localStorage.setItem('podLocale',select.value)}catch{}
+      podBrowse(1,10);
+    };
     form.onsubmit=e=>{e.preventDefault();podBrowse(1,7)};
     const submit=podBtn(words[7],()=>form.requestSubmit());form.append(submit);
     for(let i=1;i<=5;i++){const tab=podBtn(words[i],()=>podBrowse(i,10));tab.dataset.tab=i;one('#podcasts .podTabs').append(tab)}
@@ -201,7 +215,7 @@ function buildConsole(current, notes) {
     if(!list.length){out.textContent=words[23];return}
     list.forEach((item,i)=>{
       const row=podNode('div','','podRow');
-      const action=podBtn('',()=>item.url?(podView===5?podCmd('queued',i):podCmd('play',0,item,list.slice(i+1,i+11))):podOpen(item.feed),item.title);
+      const action=podBtn('',()=>item.url?(podView===5?podCmd('queued',i,{id:item.id}):podCmd('play',0,item,list.slice(i+1,i+11))):podOpen(item.feed),item.title);
       const cover=podNode('span',String(i+1).padStart(2,'0'),'podArt');
       if(item.cover&&i<32){
         const img=new Image();img.loading='lazy';img.referrerPolicy='no-referrer';img.alt='';
@@ -211,7 +225,7 @@ function buildConsole(current, notes) {
       info.append(podNode('b',item.title),podNode('small',[item.artist,item.position?podTime(item.position):'',item.duration?podTime(item.duration):'',item.language?.toUpperCase()].filter(Boolean).join(' · ')));
       action.append(cover,info,podNode('span',item.url?'▶':'›'));
       row.append(action);
-      if(item.url)row.append(podView===5?podBtn('×',()=>podCmd('remove',i),words[29]):podBtn(podLib.queue?.some(e=>e.id===item.id)?'✓':'+',()=>podCmd('enqueue',0,item),words[28]));
+      if(item.url)row.append(podView===5?podBtn('×',()=>podCmd('remove',i,{id:item.id}),words[29]):podBtn(podLib.queue?.some(e=>e.id===item.id)?'✓':'+',()=>podCmd('enqueue',0,item),words[28]));
       else if(item.apple){
         const a=podNode('a','Apple Podcasts');a.href=item.apple;a.target='_blank';a.rel='noopener noreferrer';row.append(a);
       }
@@ -256,7 +270,7 @@ function buildConsole(current, notes) {
         for(let i=10;i<=15;i++){const b=podBtn(words[i],()=>podBrowse(1,i));b.ariaPressed=String(i===mode);tools.append(b)}
         tools.append(podBtn(words[39],()=>podBrowse(1,39)));
       }else{
-        const labels=(language.startsWith('pl')?'Nauka|Historia|Kryminały|Motoryzacja|Biznes|Komedia|Wiadomości|Technologia|Języki|Muzyka|Sport':language.startsWith('de')?'Wissenschaft|Geschichte|True Crime|Autos|Wirtschaft|Comedy|Nachrichten|Technik|Sprachen|Musik|Sport':language.startsWith('it')?'Scienza|Storia|Crimini|Motori|Affari|Commedia|Notizie|Tecnologia|Lingue|Musica|Sport':'Science|History|True crime|Automotive|Business|Comedy|News|Technology|Languages|Music|Sports').split('|');
+        const labels=panelCopy().genres;
         [1533,1487,1488,1503,1321,1303,1489,1318,1498,1310,1545].forEach((g,i)=>{const b=podBtn(labels[i],()=>podBrowse(2,10,g));b.ariaPressed=String(g===genre);tools.append(b)});
         if(!genre)return;
       }
@@ -265,7 +279,8 @@ function buildConsole(current, notes) {
       if(mode===15&&!left){msg.textContent=words[25];return}
       const {country,lang,local,all}=podLanguage();
       const code=local?(await regionByIP()||country):country;
-      const term=mode===7||mode===39?one('#podcasts form input').value.trim():mode===13?({pl:'druk 3D',de:'3D Druck',fr:'impression 3D',it:'stampa 3D'}[lang]||'3D printing'):'';
+      if(token!==podToken)return;
+      const term=mode===7||mode===39?one('#podcasts form input').value.trim():mode===13?panelCopy(lang?lang+'-'+country:language).podcasts[13]:'';
       if(mode===7&&!term)return podBrowse(1,10);
       if(/^https?:\/\//i.test(term))return podOpen(term);
       msg.textContent=words[31];
@@ -284,7 +299,7 @@ function buildConsole(current, notes) {
       }
       if(token!==podToken)return;
       msg.textContent='';
-      if(mode===11)list.sort((a,b)=>b.date.localeCompare(a.date));
+      if(mode===11)list.sort((a,b)=>(Date.parse(b.date)||0)-(Date.parse(a.date)||0));
       if(mode===12)list.sort(()=>Math.random()-.5);
       if(mode===15){
         msg.textContent=words[34]+' ≈ '+podTime(left);
@@ -356,12 +371,13 @@ function buildConsole(current, notes) {
   const player=document.createElement('footer');
   player.id='transport';
   player.innerHTML='<button id="playingTitle"></button><div id="keys"><button id="prevSource">◀</button><button id="toggleSource"></button><button id="nextSource">▶</button></div><button id="outputLink" data-icon="speaker"></button>';
-  el('volume').addEventListener('input',e=>player.style.setProperty('--level',e.target.value+'%'));
+  el('volume').addEventListener('input',e=>player.style.setProperty('--level',e.target.value*100/e.target.max+'%'));
   player.insertBefore(one('.masterLevel'),player.lastChild);
   document.body.append(player,el('bluetoothDialog'),el('usbDialog'));
   main.append(panels.spotify,panels.youtube,podcasts,equalizer,panels.devices);
   el('routeFields').hidden=false;
   el('routeToggle').hidden=true;
+  const workshop=buildWorkshop(()=>panelCopy().workshop);
   const library=one('.libraryCard');
   const radio=one('.radioCard');
   const catalog=one('.catalogCard');
@@ -378,7 +394,12 @@ function buildConsole(current, notes) {
   const dial=el('dial');
   el('results').before(dial);
   const knob=el('volume');
-  knob.onchange=()=>set(knob.dataset.setting||'volume',Number(knob.value));
+  let levelEditing=false;
+  knob.addEventListener('input',()=>{levelEditing=true});
+  knob.onchange=()=>{
+    levelEditing=false;
+    send({action:'set',key:knob.dataset.setting||'volume',value:+knob.value,quiet_mode:state?.quiet_mode});
+  };
   let drag=null;
   knob.addEventListener('pointerdown',e=>{
     if(design!=='analog'||e.button!==0||drag)return;
@@ -390,20 +411,21 @@ function buildConsole(current, notes) {
   knob.addEventListener('pointermove',e=>{
     if(drag?.id!==e.pointerId)return;
     const dx=e.clientX-drag.x,dy=drag.y-e.clientY;
-    knob.value=drag.value+Math.round((Math.abs(dx)>Math.abs(dy)?dx:dy)/1.6);
+    knob.value=drag.value+Math.round((Math.abs(dx)>Math.abs(dy)?dx:dy)*knob.max/160);
     knob.dispatchEvent(new Event('input',{bubbles:true}));
   });
   function finishDial(e){
     if(drag?.id!==e.pointerId)return;
     const initial=drag.value;
     drag=null;
-    if(e.type==='pointercancel'){knob.value=initial;knob.oninput()}
+    levelEditing=false;
+    if(e.type==='pointercancel'){knob.value=initial;knob.oninput();gainSync()}
     else if(Number(knob.value)!==initial)knob.dispatchEvent(new Event('change',{bubbles:true}));
     knob.blur();
   }
   for(const event of ['pointerup','pointercancel','lostpointercapture'])knob.addEventListener(event,finishDial);
   const tracks=[];
-  for(const key of Object.keys(events)){
+  for(const key of Object.keys(cues)){
     const lane=document.createElement('canvas');
     lane.width=480;
     lane.height=60;
@@ -483,17 +505,30 @@ function buildConsole(current, notes) {
   machineMark.ariaHidden='true';
   machineMark.innerHTML='<svg viewBox="0 0 36 36" width="36" height="36" fill="currentColor"><path d="M7 1h22v4H7zm2 6h18v4H9zm-2 6h22v6H7zm5 8h12l-5 6h-2Z"/><path fill="none" stroke="#fc8338" stroke-width="3" d="M18 28v3H3m18 0h12"/></svg>';
   one('header h1').prepend(machineMark);
+  const narrowNav=matchMedia('(max-width: 500px)');
+  narrowNav.addEventListener('change',labels);
+  const shortAlerts={cs:'Zvuky',da:'Lyde',de:'Töne',el:'Ήχοι',en:'Chimes',es:'Avisos',fi:'Äänet',fr:'Sons',
+    he:'צלילים',hu:'Hangok',id:'Nada',it:'Suoni',nb:'Lyder',nl:'Tonen',pl:'Dzwonki',pt:'Sons',ro:'Sunete',
+    ru:'Звуки',sk:'Zvuky',sv:'Ljud',tr:'Sesler',uk:'Звуки',vi:'Âm báo',zh:'提示音'};
   function labels(){
+    workshop.translate();
     eqRender();
     translate();
+    quietRow.querySelector('span').textContent=quietNames[language]||quietNames[language.split('-')[0]]||quietNames.en;
     for(const b of nav.children){
       const id=b.dataset.page;
-      b.textContent=id==='podcast'?podLabels()[0]:id==='devices'?(settingsNames[language]||settingsNames[language.split('-')[0]]||'Settings'):
+      b.textContent=id==='equalizer'?panelCopy().presets[10]:id==='podcast'?podLabels()[0]:id==='devices'?(settingsNames[language]||settingsNames[language.split('-')[0]]||'Settings'):
         language==='pl-PL'&&id==='alerts'?'Dzwonki':t(pages[id]);
+      b.title=b.ariaLabel=b.textContent;
+      if(narrowNav.matches){
+        if(id==='equalizer')b.textContent='EQ';
+        if(id==='alerts')b.textContent=shortAlerts[language.split('-')[0]]||b.textContent;
+        if(id==='devices'&&b.textContent.length>10)b.textContent=({de:'Setup',fr:'Réglages',it:'Opzioni',nl:'Opties',nb:'Oppsett',sv:'Val',uk:'Опції',hu:'Opciók'})[language.split('-')[0]]||b.textContent;
+      }
     }
     for(const b of nav.children)b.insertAdjacentHTML('afterbegin',glyph(b.dataset.page));
 
-    randomTab.textContent=({pl:'Losowe',de:'Zufall',es:'Aleatorias',fr:'Au hasard',it:'Casuali',nl:'Willekeurig',pt:'Aleatórias',cs:'Náhodné',sk:'Náhodné',hu:'Véletlen',tr:'Rastgele',uk:'Випадкові',ru:'Случайные',zh:'随机',ja:'ランダム',ko:'무작위',sv:'Slumpmässiga',da:'Tilfældige',fi:'Satunnaiset',ro:'Aleatorii'})[language.split('-')[0]]||'Random';
+    randomTab.textContent=language==='zh-TW'?'隨機':({pl:'Losowe',de:'Zufall',es:'Aleatorias',fr:'Au hasard',it:'Casuali',nl:'Willekeurig',pt:'Aleatórias',cs:'Náhodné',sk:'Náhodné',hu:'Véletlen',tr:'Rastgele',uk:'Випадкові',ru:'Случайные',zh:'随机',ja:'ランダム',ko:'무작위',sv:'Slumpmässiga',da:'Tilfældige',fi:'Satunnaiset',ro:'Aleatorii',nb:'Tilfeldig',he:'אקראי',id:'Acak',vi:'Ngẫu nhiên'})[language.split('-')[0]]||'Random';
     searchBack.textContent='← '+t('Wstecz');
     regionLabels();
     knob.ariaLabel=t('Głośność');
@@ -516,8 +551,8 @@ function buildConsole(current, notes) {
     gainSlider.value=knob.value;
     gainSlider.ariaLabel=knob.ariaLabel;
     gain.lastChild.textContent=knob.value+'%';
-    gain.style.setProperty('--angle',(-140+2.8*knob.value)+'deg');
-    gain.style.setProperty('--amount',knob.value+'%');
+    gain.style.setProperty('--angle',(-140+280*knob.value/knob.max)+'deg');
+    gain.style.setProperty('--amount',knob.value*100/knob.max+'%');
   };
   knob.addEventListener('input',gainSync);
   for(const type of ['input','change'])gainSlider.addEventListener(type,()=>{
@@ -533,12 +568,18 @@ function buildConsole(current, notes) {
   };
   gainSlider.onpointermove=e=>{
     if(!dialDrag)return;
-    gainSlider.value=dialDrag[2]+Math.round((e.clientX-dialDrag[0]+dialDrag[1]-e.clientY)/2);
+    gainSlider.value=dialDrag[2]+Math.round((e.clientX-dialDrag[0]+dialDrag[1]-e.clientY)*knob.max/200);
     gainSlider.dispatchEvent(new Event('input'));
   };
   gainSlider.onpointerup=gainSlider.onpointercancel=e=>{
     if(!dialDrag)return;
-    if(e.type==='pointercancel')gainSlider.value=dialDrag[2];
+    if(e.type==='pointercancel'){
+      levelEditing=false;
+      dialDrag=null;
+      gainSync();
+      sync();
+      return;
+    }
     dialDrag=null;gainSlider.dispatchEvent(new Event('change'));
   };
   stage.append(rig,gain);
@@ -982,6 +1023,12 @@ function buildConsole(current, notes) {
   let previousStations='',lastRadioId='';
   function sync(){
     if(!state)return;
+    workshop.sync();
+    quietRow.hidden=typeof state.quiet_mode!=='boolean';
+    quiet.checked=!!state.quiet_mode;
+    quiet.disabled=false;
+    quietRow.querySelector('bdi').textContent='≤ '+state.quiet_limit+'%';
+    root.toggleAttribute('data-quiet',quiet.checked);
     podSync();
     const cfg=state.equalizer;
     if(!eqDirty&&cfg&&(cfg.effect!==eqDraft||eqBands.some((b,i)=>+b.value!==cfg.bands[i])))eqLoad(cfg);
@@ -994,16 +1041,25 @@ function buildConsole(current, notes) {
     if(!started&&page==='radio'){started=true;roll()}
     if(design==='mix'&&page==='alerts')drawTracks();
     const playingMusic=['spotify','youtube'].includes(state.playing);
-    const setting=playingMusic?'music_volume':
-      (state.radio||state.playing==='podcast')?'radio_volume':
+    const setting=page==='alerts'?'volume':
+      (playingMusic||state.music_player?.track?.title)?'music_volume':
+      (state.radio||state.podcast?.track)?'radio_volume':
       ['spotify','youtube'].includes(page)?'music_volume':
       ['radio','podcast'].includes(page)?'radio_volume':'volume';
-    if(!drag&&(knob.dataset.setting!==setting||document.activeElement!==knob)){
+    const limit=quiet.checked?state.quiet_limit:100;
+    if(+knob.max!==limit||+gainSlider.max!==limit){
+      drag=dialDrag=null;
+      levelEditing=false;
+      gainSlider.max=knob.max=limit;
+    }
+    if(!drag&&!dialDrag&&!levelEditing){
       knob.dataset.setting=setting;
       knob.value=state[setting];
       knob.oninput();
     }
-    knob.ariaLabel=t(setting==='radio_volume'?'Głośność radia':'Głośność');
+    knob.ariaLabel=setting==='volume'?t('Głośność')+' · '+t('Dźwięki drukarki'):
+      setting==='radio_volume'&&!state.podcast?.track&&page!=='podcast'?t('Głośność radia'):t('Głośność');
+    knob.title=gainSlider.title=knob.ariaLabel+' · '+knob.value+'%';
     const music=source()!=='radio';
     const target=panels[source()];
     pages.podcast=words[0];
@@ -1051,7 +1107,7 @@ function buildConsole(current, notes) {
       const output=el('outputLink');
       output.title=output.textContent;
       output.textContent=output.textContent.replace(/ USB Audio( Device)?$/i,'');
-      player.style.setProperty('--level',el('volume').value+'%');
+      player.style.setProperty('--level',knob.value*100/knob.max+'%');
       const status=music?(track===pages[source()]?'':pages[source()]):state.radio?(state.playing==='radio'&&language==='pl-PL'?'Na żywo':el('playState').textContent):'';
       const radioLabel=!music&&state.playing==='radio'&&state.notice!=='playback_error'&&['native','night','phosphor','waterfall','mix','analog','tape'].includes(design);
       el('headline').dataset.live=headingView==='radio'?(radioLabel?(design==='night'?pages.radio:pages.radio+' \u00b7 '+status):status):'';
@@ -1347,6 +1403,118 @@ function buildConsole(current, notes) {
   return {sync,paint,showCatalog,refreshDial(){refreshDial();drawStationBank()},regionByIP,translate:labels,visible:()=>!stage.hidden&&(!canvas.hidden||!scope.hidden||!rig.hidden)&&stage.getBoundingClientRect().bottom>0};
 }
 
+function buildWorkshop(words){
+  const threshold=document.createElement('label');
+  threshold.id='bedPlan';
+  threshold.innerHTML='<span></span><bdi></bdi><select id="bed_threshold"></select>';
+  el('events').after(threshold);
+  const degrees=el('bed_threshold');
+  for(let n=25;n<=80;n++)degrees.add(new Option(n+' °C',n));
+  degrees.onchange=async()=>{
+    degrees.disabled=true;
+    try{await set('bed_threshold',Number(degrees.value))}
+    finally{degrees.disabled=false;sync()}
+  };
+  const clock=document.createElement('bdi');
+  clock.id='pauseClock';
+  el('reminder').previousElementSibling.append(clock);
+  const fan=document.createElement('details');
+  fan.id='fanTest';
+  fan.innerHTML='<summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M10 11C1 7 11 0 16 3C18 5 13 6 13 10M14 11C23 6 24 18 18 20C15 21 18 16 13 14M12 14C12 24 1 19 2 13C3 10 5 15 10 12"/></svg><span></span></summary>'+
+    '<div class="fanBody"><div><p></p><div id="fanActions"><button type="button" id="fanMeasure"></button><button type="button" id="fanForget"></button></div>'+
+    '<div id="fanStatus" role="status"></div><small></small></div><div id="fanPlot" hidden></div></div>';
+  el('routeFields').after(fan);
+  const measure=el('fanMeasure'),forget=el('fanForget'),status=el('fanStatus'),plot=el('fanPlot');
+  let busy=false,problem='',reading=null,lastPlot='',referenceKey='';
+  function translate(){
+    const w=words();
+    threshold.firstChild.textContent=w[2];
+    fan.querySelector('summary span').textContent=w[3];
+    fan.querySelector('p').textContent=w[4];
+    fan.querySelector('small').textContent=w[19];
+    forget.textContent=w[7];
+    // applyLanguage updates the event label in place.
+    el('reminder').previousElementSibling.append(clock);
+    sync();
+  }
+  function draw(ref){
+    const id=JSON.stringify([language,ref,reading]);
+    if(id===lastPlot)return;
+    lastPlot=id;
+    plot.hidden=!ref;
+    plot.replaceChildren();
+    if(!ref)return;
+    const add=(tag,text,parent=plot)=>{
+      const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;
+    };
+    const signed=x=>(x>0?'+':'')+x.toFixed(1)+' dB';
+    const w=words();
+    const values=add('div','');
+    add('bdi',w[9]+'  '+ref.level.toFixed(1)+' dBFS',values);
+    if(reading)add('strong',w[10]+'  '+signed(reading.level-ref.level),values);
+    const bands=add('div','');
+    bands.className='fanBands';
+    bands.dir='ltr';
+    ref.bands.forEach((value,i)=>{
+      const col=add('div','',bands);
+      const pair=add('div','',col);
+      for(const v of [value,reading?.bands[i]]){
+        if(v==null)continue;
+        const bar=add('i','',pair);
+        bar.style.height=Math.min(100,Math.max(1,100+v))+'%';
+        bar.title=v.toFixed(1)+' dBFS';
+      }
+      const edges=['63 Hz','125 Hz','250 Hz','500 Hz','1 kHz','2 kHz','8 kHz'];
+      add('span',edges[i],col).title=edges[i]+' – '+edges[i+1];
+      if(reading)add('bdi',signed(reading.bands[i]-value),col);
+    });
+    const channels=Object.entries(ref.fans).map(([name,[pwm,rpm]])=>
+      name.replace(/^\w+ /,'').replaceAll('_',' ')+' · '+Math.round(pwm*100)+'%'+(rpm==null?'':' · '+rpm+' RPM'));
+    add('small',channels.join('  /  ')).dir='auto';
+  }
+  function sync(){
+    if(!state)return;
+    const w=words();
+    const seconds=state.reminder_seconds;
+    clock.hidden=seconds==null;
+    if(!clock.hidden)clock.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    threshold.hidden=state.cooled==='off'||state.bed_threshold==null;
+    if(!degrees.disabled)degrees.value=state.bed_threshold;
+    threshold.querySelector('bdi').textContent=state.bed_temperature==null?'':state.bed_temperature.toFixed(1)+' °C'+(state.cooling?' ↘':'');
+    fan.hidden=!Object.hasOwn(state,'fan_reference');
+    const ref=state.fan_reference;
+    const id=JSON.stringify([ref,state.resolved_input?.id]);
+    if(referenceKey!==id){referenceKey=id;reading=null;problem=''}
+    const mic=state.resolved_input?.id;
+    const wrong=!mic||(ref&&mic!==ref.input);
+    measure.disabled=busy||!!wrong||!!state.playing||!!state.radio;
+    measure.textContent=w[busy?8:ref?6:5];
+    forget.hidden=!ref;
+    forget.disabled=busy;
+    const reason=busy?'':wrong?'input':state.playing||state.radio?'idle':problem;
+    status.textContent=reason==='busy'?t('Inna aplikacja używa mikrofonu.'):
+      reason?w[({input:11,idle:12,telemetry:13,unstable:14,signal:15})[reason]??16]:'';
+    draw(ref);
+  }
+  async function run(op){
+    if(busy)return;
+    busy=true;problem='';reading=null;sync();
+    try{
+      const result=await request('/command',{action:'fan_check',op});
+      if(result.problem)problem=result.problem;
+      else{
+        state.fan_reference=result.reference;
+        sync();
+        reading=result.current||null;
+      }
+    }catch{problem='failed'}
+    finally{busy=false;sync()}
+  }
+  measure.onclick=()=>run(state.fan_reference?'compare':'reference');
+  forget.onclick=()=>{if(confirm(words()[7]+'?'))run('forget')};
+  return {translate,sync};
+}
+
 const consoleStyles = `
 html[data-design] main #radioTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:6px 0 0;border-bottom:1px solid var(--line)}
 html[data-design] main #radioTabs button{width:100%;margin:0;padding:8px 2px;min-height:44px;background:transparent;border:0;border-radius:0;color:var(--muted);font-size:clamp(13px,3.7vw,16px);overflow-wrap:anywhere;box-shadow:none}
@@ -1375,7 +1543,12 @@ html[data-design=analog]{--page:#f6f1e7;--surface:#ebe5da;--ink:#161710;--muted:
 html[data-design=mix]{--page:#081426;--surface:#132540;--ink:#f4f8ff;--muted:#afc3df;--line:#334b69;--accent:#ffe988}
 html[data-design]:is([data-design=tape],[data-design=vector],[data-design=analog]){color-scheme:light;--line:#b6ae9f;--muted:#62594f}
 html[data-design][data-skin] body{max-width:none;margin:0;padding:0 var(--gap) calc(var(--foot) + 35px) calc(var(--rail) + var(--gap));background:var(--page);color:var(--ink)}
-html[data-design] .sourceLinks,html[data-design] .nativeScope,html[data-design] .nativeMeter,html[data-design] .musicDecks,html[data-design] #radioHeading,html[data-design] .catalogCard h2,html[data-design] .player,html[data-design] .eventsCard h2{display:none!important}
+html[data-design] .sourceLinks,html[data-design] .nativeScope,html[data-design] .nativeMeter,html[data-design] .musicDecks,html[data-design] #radioHeading,html[data-design] .catalogCard h2,html[data-design] .player{display:none!important}
+html[data-design] main .eventsCard .cardHeading{flex-wrap:wrap;justify-content:space-between}
+html[data-design] main .libraryCard #importSounds{margin-top:0}
+html[data-design] main .libraryCard #libraryList{max-height:clamp(9rem,33vh,22rem)}
+html[data-design]:not([data-design=mix]) main #events .eventRow label{grid-column:1/-1}
+html[data-design] main #events .eventRow label{overflow-wrap:anywhere}
 html[data-design][data-skin] header{display:flex;justify-content:space-between;margin:0;padding:12px 0;gap:12px}
 #workspaceNav{display:flex;gap:clamp(4px,1vw,20px);margin:0;justify-content:center}
 html[data-design] :is(#workspaceNav,#keys,#presets,#transport) button:enabled{background:transparent;border:0;border-radius:0;box-shadow:none;color:var(--ink);font-weight:500;min-height:44px}
@@ -2300,7 +2473,7 @@ html[data-design] main #equalizer{
  & .eqBands{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));margin:22px 0;padding:16px 0;background:var(--bed);border:1px solid var(--line);border-radius:var(--radius)}
  & label{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:12px;margin:0;min-width:0;font:600 clamp(10px,1.25vw,15px) monospace}
  & label b{font:inherit;white-space:nowrap;letter-spacing:-.05em}
- & output{color:var(--accent);white-space:nowrap}
+ & output{color:var(--accent);white-space:nowrap;min-width:0;width:100%;margin:0;text-align:center;justify-self:center}
  & input{appearance:none;writing-mode:vertical-lr;direction:rtl;width:100%;height:clamp(150px,30svh,310px);margin:0;padding:0;cursor:ns-resize;touch-action:none;border:0;background:linear-gradient(var(--accent),var(--accent)) center/70% 1px no-repeat,repeating-linear-gradient(to bottom,var(--line) 0 1px,transparent 1px 10%) center/42% 90% no-repeat}
  & input::-webkit-slider-runnable-track{width:5px;border-radius:4px;background:linear-gradient(to top,var(--accent) var(--value),var(--line) var(--value))}
  & input::-webkit-slider-thumb{appearance:none;width:24px;height:20px;margin-left:-9.5px;border:1px solid var(--line);border-radius:var(--radius);background:var(--cap);box-shadow:0 2px 6px #0006}
@@ -2388,6 +2561,64 @@ html[data-design][data-skin][data-view=equalizer]{
   & .eqActions small{font-size:11px;line-height:1.2}
   & .eqActions button{min-height:38px}
  }
+}
+html[data-design] main #events .eventRow[data-event=reminder] label::before{background:var(--accent);clip-path:none;border-radius:50%;box-shadow:0 0 0 2px var(--surface),0 0 0 3px var(--accent)}
+html[data-design] main #events .eventRow[data-event=cooled] label::before{background:var(--accent);clip-path:polygon(0 10%,50% 62%,100% 10%,100% 48%,50% 100%,0 48%)}
+html[data-design] #pauseClock{color:var(--accent);font-variant-numeric:tabular-nums}
+html[data-design] main #bedPlan:not([hidden]){
+ display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.88rem;margin:.5rem 0;
+ & span{flex:1;min-width:6em}
+ & bdi{color:var(--accent);font-variant-numeric:tabular-nums}
+ & select{margin:0;width:104px}
+}
+html[data-design] main #fanTest{
+ grid-column:1/-1;min-width:0;border-top:1px solid var(--line);padding-block:4px 16px;
+ & summary{display:flex;align-items:center;gap:12px;min-height:48px;cursor:pointer;font-weight:600;list-style:none}
+ & summary::-webkit-details-marker{display:none}
+ & svg{flex:0 0 23px;width:23px;color:var(--accent)}
+ & summary:after{content:'';margin-inline-start:auto;width:8px;height:8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+ &[open] summary:after{transform:rotate(225deg)}
+ & .fanBody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:center;line-height:1.45}
+ & p{margin:0;font-size:.93rem;max-width:62ch}
+ & small{display:block;color:var(--muted);overflow-wrap:anywhere}
+ & #fanActions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+ & button{margin:0;min-height:44px;white-space:normal;overflow-wrap:anywhere}
+ & #fanMeasure{color:var(--ink);border:1px solid var(--accent)}
+ & #fanStatus:not(:empty){font-size:.9rem;font-weight:550;margin-bottom:8px}
+ & #fanPlot{font-variant-numeric:tabular-nums;font-size:.86rem;min-width:0}
+ & #fanPlot>div:first-child{display:flex;gap:8px 18px;flex-wrap:wrap;justify-content:space-between}
+ & #fanPlot strong{color:var(--accent)}
+ & .fanBands{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;text-align:center;margin:10px 0;font-size:clamp(10px,2.4vw,12px)}
+ & .fanBands>div>div{height:74px;border-bottom:1px solid var(--line);display:flex;align-items:end;justify-content:center;gap:3px;background:repeating-linear-gradient(transparent 0 calc(25% - 1px),var(--line) calc(25% - 1px) 25%)}
+ & .fanBands i{background:var(--muted);width:min(28%,18px);border-radius:2px 2px 0 0}
+ & .fanBands i+i{background:var(--accent)}
+ & .fanBands bdi{display:block;color:var(--ink)}
+ @media(max-width:850px){& .fanBody{grid-template-columns:minmax(0,1fr)}}
+}
+html[data-design] main #quietRow:not([hidden]){
+ display:grid;grid-column:1/-1;align-items:center;gap:12px;grid-template-columns:22px minmax(0,1fr) auto 44px;
+ margin:0;padding:0 0 12px;border-bottom:1px solid var(--line);min-height:48px;cursor:pointer;
+ & svg{width:22px;height:22px}
+ & bdi{font-variant-numeric:tabular-nums;font-weight:600;direction:ltr}
+ & input{appearance:none;display:block;width:44px;height:26px;min-height:0;margin:0;padding:3px;
+  cursor:pointer;border:1px solid currentColor;border-radius:20px;background:transparent;color:inherit}
+ & input::before{content:'';display:block;width:18px;height:18px;border-radius:50%;background:currentColor}
+ & input:checked{background:var(--accent);border-color:var(--accent)}
+ & input:checked::before{margin-inline-start:auto;background:var(--surface)}
+ & input:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+ & input:disabled{opacity:.6}
+}
+html[data-design][data-quiet] #quietRow :is(svg,bdi){color:var(--accent)}
+html[data-design][data-quiet] #workspaceNav [data-page=devices] svg{color:var(--accent)}
+html[data-design][data-quiet] #transport .masterLevel output{display:block;min-width:3ch;text-align:center;font-variant-numeric:tabular-nums}
+@media(max-width:650px){
+ html[data-design][data-quiet] #transport .masterLevel svg{display:none}
+ html[data-design] main #equalizer .eqBands label :is(b,output){font-size:clamp(9px,2.4vw,12px);letter-spacing:-.05em}
+ html[data-design] main #equalizer .eqModes button{hyphens:auto}
+}
+@media(max-width:400px){
+ html[data-design][data-skin] main #equalizer .eqBands label b span{display:none}
+ html[data-design][data-skin] main #equalizer .eqBands label b{font-size:11px}
 }
 html[data-design] main #appearanceFields{
  grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.3rem;align-items:center;padding-bottom:16px;border-bottom:1px solid var(--line);

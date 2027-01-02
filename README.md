@@ -1,13 +1,19 @@
 <p align="center"><img src="audio/logo.svg" width="92" alt="U1 Audio"></p>
 <h1 align="center">U1 Audio</h1>
 <p align="center">Print alerts, music and podcasts on your Snapmaker U1.</p>
-<p align="center"><a href="https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v2.0.0"><b>Stable download 2.0.0</b></a> · <a href="#installation">Installation</a> · <a href="#gallery">Gallery</a> · <a href="audio/README.md">Integration guide</a> · <a href="LICENSE">MIT</a></p>
+<p align="center"><a href="https://github.com/AlphaStudioDE/U1-Audio/releases/tag/v2.0.1"><b>Stable download 2.0.1</b></a> · <a href="#installation">Installation</a> · <a href="#gallery">Gallery</a> · <a href="audio/README.md">Integration guide</a> · <a href="LICENSE">MIT</a></p>
 
 ![Pulse on a Snapmaker U1 playing Radio Eska Warszawa](screenshots/1.0.0/pulse.png)
 
 Give each print event a sound you recognize from the next room. Put on a radio station while the printer works, or choose a podcast that fits the remaining print time. The printer handles playback through its connected speaker. Your phone or computer is the remote.
 
-## U1 Audio 2.0.0
+## U1 Audio 2.0.1
+
+**TP-Link UB500** (USB ID `2357:0604`) now comes with offline setup. The service checks for the adapter at startup and after you plug it in. On supported systems it supplies the missing Realtek files without replacing your existing firmware. Open **Settings → Pair Bluetooth** to connect your speaker.
+
+The printer needs btusb, BlueZ, dbus-next and BlueALSA with A2DP. If firmware is missing, the service needs write access to `/lib/firmware/rtl_bt`. [Firmware source and Realtek licence](audio/realtek/README.md). Thanks to **Bottega3DLab** for identifying the missing files and testing the original setup.
+
+### Workshop controls
 
 Enable the two new alerts in **Printer sounds** and set up **Quiet mode** or **Fan sound comparison** in **Settings**. Your existing sound assignments remain in place.
 
@@ -36,13 +42,13 @@ If your firmware already includes U1 Audio, open **`http://PRINTER_IP:8766/`** u
 
 | Computer | Download | Start |
 | --- | --- | --- |
-| Windows x64 | [Setup.exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/U1-Audio-SSH-2.0.0-Setup.exe) · [Command-line ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/U1-Audio-SSH-2.0.0-Windows-Setup.zip) | Run the installer on your PC. |
-| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/u1-audio-ssh-setup_2.0.0_amd64.deb) | Install the package and open **U1 Audio – SSH Setup**. |
-| Linux x86-64 | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/U1-Audio-SSH-2.0.0-Setup-Linux-x86_64.AppImage) · [Portable archive](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/U1-Audio-SSH-2.0.0-Setup-Linux-x86_64.tar.gz) | Make the AppImage executable or extract the archive. |
-| Mac with Apple silicon | [macOS arm64](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/U1-Audio-SSH-2.0.0-Setup-macOS-arm64.zip) | Unzip and open the app. |
-| Mac with Intel processor | [macOS x86-64](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/U1-Audio-SSH-2.0.0-Setup-macOS-x86_64.zip) | Unzip and open the app. |
+| Windows x64 | [Setup.exe](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/U1-Audio-SSH-2.0.1-Setup.exe) · [Command-line ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/U1-Audio-SSH-2.0.1-Windows-Setup.zip) | Run the installer on your PC. |
+| Debian / Ubuntu x86-64 | [Debian package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/u1-audio-ssh-setup_2.0.1_amd64.deb) | Install the package and open **U1 Audio – SSH Setup**. |
+| Linux x86-64 | [AppImage](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/U1-Audio-SSH-2.0.1-Setup-Linux-x86_64.AppImage) · [Portable archive](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/U1-Audio-SSH-2.0.1-Setup-Linux-x86_64.tar.gz) | Make the AppImage executable or extract the archive. |
+| Mac with Apple silicon | [macOS arm64](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/U1-Audio-SSH-2.0.1-Setup-macOS-arm64.zip) | Unzip and open the app. |
+| Mac with Intel processor | [macOS x86-64](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/U1-Audio-SSH-2.0.1-Setup-macOS-x86_64.zip) | Unzip and open the app. |
 
-The macOS builds are not notarized by Apple. The Windows builds have no Authenticode signature. Check [SHA-256 checksums](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/SHA256SUMS.txt) against the file you downloaded. [Desktop build and launch tests](https://github.com/AlphaStudioDE/U1-Audio/actions/runs/52132323584)
+The macOS builds are not notarized by Apple. The Windows builds have no Authenticode signature. Check [SHA-256 checksums](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/SHA256SUMS.txt) against the file you downloaded. [Desktop build and launch tests](https://github.com/AlphaStudioDE/U1-Audio/actions/runs/53318543979)
 
 1. Wait until printing finishes. Enable root SSH on the U1 and connect your computer to the same trusted network.
 2. Select your printer or enter its IPv4 address. Verify the SSH host key on first connection. Enter the printer’s root password if you changed the default.
@@ -55,10 +61,10 @@ The standalone installer needs Moonraker, Python, FFmpeg with ALSA, mounted user
 
 | Distribution | Choose this file |
 | --- | --- |
-| Bespok3D | [Signed .b3](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/u1-audio-2.0.0-signed.b3) for local import in Bespok3D Desktop. [Publisher key](https://github.com/AlphaStudioDE/bespok3d-publisher). |
-| Existing Paxx12 Extended Firmware | [Windows GUI](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/Paxx12-U1-Audio-2.0.0-Setup.exe) or [Windows ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/Paxx12-U1-Audio-2.0.0-Windows-Setup.zip) for an installation without an integrated Audio service. |
-| Paxx12 with U1 Audio in Firmware Config | Copy the [offline package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/u1-audio-2.0.0.tar.gz) to the root of a USB drive and install via Firmware Config. |
-| Firmware developers | [FluidU1 service overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/FluidU1-Audio-2.0.0-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/Paxx12-U1-Audio-2.0.0-integracja.zip) · [Unsigned Bespok3D development package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.0/u1-audio-2.0.0.b3) |
+| Bespok3D | [Signed .b3](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/u1-audio-2.0.1-signed.b3) for local import in Bespok3D Desktop. [Publisher key](https://github.com/AlphaStudioDE/bespok3d-publisher). |
+| Existing Paxx12 Extended Firmware | [Windows GUI](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/Paxx12-U1-Audio-2.0.1-Setup.exe) or [Windows ZIP](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/Paxx12-U1-Audio-2.0.1-Windows-Setup.zip) for an installation without an integrated Audio service. |
+| Paxx12 with U1 Audio in Firmware Config | Copy the [offline package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/u1-audio-2.0.1.tar.gz) to the root of a USB drive and install via Firmware Config. |
+| Firmware developers | [FluidU1 service overlay](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/FluidU1-Audio-2.0.1-overlay.tar.gz) · [Paxx12 integration](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/Paxx12-U1-Audio-2.0.1-integracja.zip) · [Unsigned Bespok3D development package](https://github.com/AlphaStudioDE/U1-Audio/releases/download/v2.0.1/u1-audio-2.0.1.b3) |
 
 Firmware developers can include the FluidU1 overlay in a firmware build. The overlay cannot be flashed directly. The browser panel works independently of the touchscreen. Fluidd can open it with a toolbar shortcut.
 
@@ -119,7 +125,7 @@ These are desktop and mobile-viewport captures of the web panel connected to a U
 
 The 1.0 development cycle included playback on a Snapmaker U1 with a Jieli USB device, live radio in all twelve skins and tests of the podcast feed and YouTube Music stream using decoded PCM on the printer. The podcast and YouTube tests sent decoded audio to a null output to keep the speaker quiet. Spotify interruption and resume were tested with a simulated player. An end-to-end Premium account test is still open.
 
-Automated tests cover the four print events, both optional alerts, fan comparisons with synthetic microphone input, podcast queues, stored settings and USB routing. Earlier tests covered all 64 preset and effect combinations with FFmpeg on the U1. The new 2.0.0 alerts and fan comparison still need a physical U1 test.
+Automated tests cover the four print events, both optional alerts, fan comparisons with synthetic microphone input, podcast queues, stored settings and USB routing. Earlier tests covered all 64 preset and effect combinations with FFmpeg on the U1. On a U1, simulated print states triggered both optional chimes on a Jieli USB speaker at 5%. The fan comparison captured two readings and rejected a change in fan speed. The microphone signal was weak. A real print cycle and automatic UB500 provisioning on hardware remain to be tested.
 
 ### Earlier hardware and community tests
 

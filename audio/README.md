@@ -150,7 +150,7 @@ adapter and put the speaker in pairing mode. Select **Pair Bluetooth**,
 **Search**, then **Connect and use**. Select **Use USB** to restore the USB
 output and suspend AutoConnect. With AutoConnect enabled, the service saves the
 speaker address and attempts to reconnect at startup and after disconnects.
-The Bespok3D service also requests UB500 recovery at boot on supported systems.
+Version 2.0.1 bundles unmodified [Realtek firmware](realtek/README.md) for the TP-Link UB500 (2357:0604). The packaged service with `--recover-ub500` checks at startup and every five seconds for newly attached devices. It only supplies missing files in `/lib/firmware/rtl_bt` and leaves existing files in place, including after uninstall. A writable firmware directory and a kernel with btusb are required. If the controller has no valid address, the service requests one driver rebind per connection. See the system service log if a read-only filesystem prevents installation. BlueZ and BlueALSA are still required for playback.
 Bottega3DLab tested the original solution on their hardware. Repeat the test
 with your firmware, adapter and speaker when validating an update.
 

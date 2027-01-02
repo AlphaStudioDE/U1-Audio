@@ -32,7 +32,7 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '2.0.0'
+VERSION = '2.0.1'
 VOLUMES = ('volume', 'radio_volume', 'music_volume')
 QUIET_LIMIT = 5
 
@@ -572,20 +572,63 @@ def usb_pcm(root=Path('/proc/asound')):
     return next(usb_pcm_devices('p', root), None)
 
 
-def recover_ub500(usb=Path('/sys/bus/usb'), firmware=Path('/lib/firmware/rtl_bt')):
+UB500_FILES = None
+
+
+def install_ub500_files(directory):
+    """Populate missing Realtek files without ever replacing a local file."""
+    if directory.is_symlink():
+        raise OSError('Refusing symlinked firmware directory')
+    for name in ('rtl8761bu_config.bin', 'rtl8761bu_fw.bin'):
+        dest = directory / name
+        if any((directory / (name + suffix)).is_file() and
+               (directory / (name + suffix)).stat().st_size
+               for suffix in ('', '.xz', '.zst')):
+            continue
+        if dest.exists() or dest.is_symlink() or not UB500_FILES:
+            raise OSError('Cannot provision ' + name)
+        digest, encoded = UB500_FILES[name]
+        data = base64.b85decode(encoded)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise OSError('Invalid packaged firmware: ' + name)
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+            stage = Path(tmp.name)
+            try:
+                tmp.write(data)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp.close()
+                stage.chmod(0o644)
+                os.link(stage, dest)
+            finally:
+                tmp.close()
+                stage.unlink()
+        logging.info('Installed missing UB500 file %s', name)
+
+
+def recover_ub500(usb=Path('/sys/bus/usb'), firmware=Path('/lib/firmware/rtl_bt'), seen=None):
     driver = usb / 'drivers/btusb'
+    present = set()
     for device in (usb / 'devices').glob('*-*'):
-        if not (device / 'idVendor').is_file():
+        if ':' in device.name or not (device / 'idVendor').is_file():
             continue
         if ((device / 'idVendor').read_text().strip(), (device / 'idProduct').read_text().strip()) != ('2357', '0604'):
             continue
         interface = device.name + ':1.0'
         if not (driver / interface).exists():
             continue
-        if not all((firmware / name).is_file() for name in ('rtl8761bu_fw.bin', 'rtl8761bu_config.bin')):
-            logging.warning('UB500 requires RTL8761BU firmware in %s', firmware)
+        if seen is not None:
+            key = (device.name, (device / 'devnum').read_text().strip())
+            present.add(key)
+            if key in seen:
+                continue
+            seen.add(key)
+        try:
+            install_ub500_files(firmware)
+        except (OSError, ValueError):
+            logging.exception('UB500 firmware unavailable in %s', firmware)
             continue
-        # Early firmware failure can leave an HCI node without a usable controller.
         controllers = (driver / interface / 'bluetooth').glob('hci*/address')
         if any(path.read_text().strip() not in ('', '00:00:00:00:00:00') for path in controllers):
             continue
@@ -595,6 +638,20 @@ def recover_ub500(usb=Path('/sys/bus/usb'), firmware=Path('/lib/firmware/rtl_bt'
         finally:
             (driver / 'bind').write_text(interface)
         logging.info('Requested UB500 firmware reload for %s', interface)
+    if seen is not None:
+        seen.intersection_update(present)
+
+
+def watch_ub500(stop):
+    seen = set()
+    while not stop.is_set():
+        try:
+            recover_ub500(seen=seen)
+        except FileNotFoundError:
+            pass  # Hot unplug while reading sysfs.
+        except OSError:
+            logging.exception('UB500 recovery unavailable')
+        stop.wait(5)
 
 
 class BluetoothOutput:
@@ -6711,10 +6768,7 @@ def run():
     server = ThreadingHTTPServer(('0.0.0.0' if args.lan else '127.0.0.1', 8766), Handler)
     server.audio = audio = Audio(args.data, args.sounds_dir)
     if args.recover_ub500:
-        try:
-            recover_ub500()
-        except OSError:
-            logging.exception('UB500 startup recovery failed')
+        threading.Thread(target=watch_ub500, args=(stop,), daemon=True).start()
     threading.Thread(target=audio.reconnect_loop, args=(stop,), daemon=True).start()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

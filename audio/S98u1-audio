@@ -22,7 +22,7 @@ case "${1:-}" in
             echo 'U1 Audio needs mounted user storage.' >&2
             exit 1
         }
-        start-stop-daemon -S -b -m -p "$pidfile" -x "$program" -- "$service" --lan --fluidd-root /home/lava/fluidd >>"$logfile" 2>&1
+        start-stop-daemon -S -b -m -p "$pidfile" -x "$program" -- "$service" --recover-ub500 --lan --fluidd-root /home/lava/fluidd >>"$logfile" 2>&1
         ;;
     stop)
         pid=$(cat "$pidfile" 2>/dev/null || true)
